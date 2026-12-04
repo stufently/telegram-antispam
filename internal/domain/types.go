@@ -174,6 +174,8 @@ type Incident struct {
 	State           IncidentState
 	DryRun          bool
 	AdminMessageIDs []int
+	// Edited identifies incidents from Telegram's edited-message updates.
+	Edited bool
 	// Tokens is the normalized token list of the offending message, carried
 	// so the incident machine can persist it for admin-feedback training.
 	// It is not raw text: see store.SaveIncidentTokens for the privacy

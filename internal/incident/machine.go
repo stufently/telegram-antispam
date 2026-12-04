@@ -135,7 +135,7 @@ func (m *Machine) handle(ctx context.Context, inc domain.Incident, freshOut *boo
 		}
 		// A review card must not immunize a later spam edit. Keep the live
 		// gate here: the manual override path deliberately bypasses dry-run.
-		if !inc.DryRun && !inc.Verdict.ReviewOnly && inc.Verdict.IsActionable() && inc.Verdict.Action != domain.ActionQuarantine {
+		if inc.Edited && !inc.DryRun && !inc.Verdict.ReviewOnly && inc.Verdict.IsActionable() && inc.Verdict.Action != domain.ActionQuarantine {
 			return m.override(ctx, id, inc, freshOut)
 		}
 		// reprocess guard: this incident was already recorded, so evidence
@@ -427,7 +427,7 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 		// the incident since InsertPending observed the duplicate.
 		row, readErr := m.repo.GetIncident(id)
 		if readErr != nil || row.Action != domain.ActionQuarantine {
-			finishErr := m.repo.FinishManualOverride(id, inc.Verdict, false)
+			finishErr := m.repo.FinishManualOverride(id, domain.Verdict{}, false)
 			return errors.Join(readErr, finishErr)
 		}
 	}

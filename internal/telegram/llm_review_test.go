@@ -115,3 +115,120 @@ WHERE i.chat_id=? AND i.message_id=?`, chatID, messageID).Scan(&raw, &dryRun); e
 		})
 	}
 }
+
+func TestReviewOnlyNotEscalatedOnRedelivery(t *testing.T) {
+	db, port := followUpLLMReview(t, false, nil)
+	if calls := port.Calls(); slices.Contains(calls, "RestrictMember") || slices.Contains(calls, "DeleteMessages") {
+		t.Fatalf("redelivery applied moderation: %v", calls)
+	}
+	if !strings.Contains(port.LastAdmin.Text, "review only") {
+		t.Fatalf("redelivery replaced the review card: %q", port.LastAdmin.Text)
+	}
+	_, row := llmReviewAudit(t, db, `[{"provider":"openai","vote":"ham"},{"provider":"jev","vote":"spam"}]`)
+	if row.Action != domain.ActionQuarantine || !row.DryRun {
+		t.Fatalf("redelivery promoted the stored review: %+v", row)
+	}
+}
+
+func TestReviewOnlyEscalatesOnEdit(t *testing.T) {
+	db, port := followUpLLMReview(t, true, nil)
+	if calls := port.Calls(); !slices.Contains(calls, "RestrictMember") || !slices.Contains(calls, "DeleteMessages") {
+		t.Fatalf("edit did not apply moderation: %v", calls)
+	}
+	_, row := llmReviewAudit(t, db, unanimousLLMVotes)
+	if !row.Sanctioned() || row.Action != domain.ActionDeleteMute || row.DryRun {
+		t.Fatalf("edit did not promote the stored review: %+v", row)
+	}
+}
+
+func TestLLMVotesRecordedWhenSanctionFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		state domain.IncidentState
+	}{
+		{"refused", telegram.ErrRefused, domain.StateNotActed},
+		{"timeout", context.DeadlineExceeded, domain.StateSanctionUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, port := followUpLLMReview(t, true, tc.err)
+			if !slices.Contains(port.Calls(), "RestrictMember") || !strings.Contains(port.LastAdmin.Text, "llm votes: openai=spam jev=spam") {
+				t.Fatalf("expected the new card and attempted sanction, card=%q calls=%v", port.LastAdmin.Text, port.Calls())
+			}
+			votes, row := llmReviewAudit(t, db, unanimousLLMVotes)
+			if row.State != tc.state || votes.Decision != "" {
+				t.Fatalf("failed sanction state=%s decision=%q, want %s and a released claim", row.State, votes.Decision, tc.state)
+			}
+			if tc.state == domain.StateNotActed && (row.Action != domain.ActionQuarantine || !row.DryRun) {
+				t.Fatalf("refusal changed the review marker: %+v", row)
+			}
+		})
+	}
+}
+
+const unanimousLLMVotes = `[{"provider":"openai","vote":"spam"},{"provider":"jev","vote":"spam"}]`
+
+func followUpLLMReview(t *testing.T, edited bool, sanctionErr error) (*store.DB, *fake.Fake) {
+	t.Helper()
+	const chat, adminChat = -100123, 999
+	db, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	port := fake.New()
+	port.SendAdminID, port.RestrictErr = 5, sanctionErr
+	cfg := config.NewStore(&config.Config{
+		AdminChatID: adminChat,
+		Action:      domain.ActionDeleteMute,
+		Chats:       config.ChatsPolicy{Mode: "auto", StartInDryRun: boolPtr(false)},
+	})
+	seq := telegram.NewSequencer()
+	handler := telegram.NewHandler(db, seq, cfg, incident.New(port, db, adminChat))
+	decide := func(review bool) (domain.Verdict, bool) {
+		out := llm.Outcome{Review: review, Spam: !review, Votes: []llm.Vote{
+			{Provider: "openai", OK: true, Spam: !review},
+			{Provider: "jev", OK: true, Spam: true},
+		}}
+		return out.Verdict(domain.ActionDeleteMute)
+	}
+	seen := 0
+	handler.SetDecide(func(domain.Message) (domain.Verdict, bool) {
+		seen++
+		return decide(seen == 1)
+	})
+	handler.SetEditedDecide(func(domain.Message) (domain.Verdict, bool) { return decide(false) })
+
+	message := domain.Message{
+		ChatID: chat, MessageID: 55, Text: "original text",
+		Sender: domain.Sender{UserID: 7, Kind: domain.SenderUser},
+	}
+	handler.OnMessage(t.Context(), 1, message)
+	if edited {
+		message.Text = "edited text"
+		handler.OnEditedMessage(t.Context(), 2, message)
+	} else {
+		handler.OnMessage(t.Context(), 2, message)
+	}
+	seq.Wait()
+	return db, port
+}
+
+func llmReviewAudit(t *testing.T, db *store.DB, wantVotes string) (store.SignalIncident, store.IncidentRow) {
+	t.Helper()
+	rows, err := db.IncidentsWithSignal("llm_votes", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Detail != wantVotes {
+		t.Fatalf("audit votes = %+v, want one incident with %s", rows, wantVotes)
+	}
+	row, err := db.GetIncident(rows[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows[0], row
+}

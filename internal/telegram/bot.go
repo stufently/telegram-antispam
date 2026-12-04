@@ -510,6 +510,7 @@ func (h *Handler) process(ctx context.Context, parts []domain.Message, edited bo
 		Sender:     first.Sender,
 		Verdict:    verdict,
 		DryRun:     dryRun,
+		Edited:     edited,
 		// Tokens travel with the incident because the originals are deleted
 		// at the end of Handle: without capturing them here, an admin's
 		// later Confirm-spam / False-positive press would have nothing to

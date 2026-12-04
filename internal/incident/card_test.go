@@ -3,6 +3,7 @@ package incident
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
 )
@@ -33,6 +34,22 @@ func TestCardShowsLLMVotes(t *testing.T) {
 	inc.Verdict.Signals[0].Detail = "broken JSON"
 	if card := formatCard(18, inc, "test chat", "", true); strings.Contains(card, "llm votes:") {
 		t.Fatalf("invalid detail yielded a vote line:\n%s", card)
+	}
+}
+
+func TestCardLLMVotesSanitizedAndClipped(t *testing.T) {
+	inc := cardIncident()
+	inc.Verdict.Signals = []domain.Signal{{
+		Name: "llm_votes", Detail: `[{"provider":"first\nsecond` + strings.Repeat("ж", maxCardNote) + `","vote":"spam"}]`,
+	}}
+	card := formatCard(18, inc, "test chat", "", true)
+	lines := strings.Split(card, "\n")
+	if len(lines) != 4 || !strings.HasPrefix(lines[3], "llm votes: first second") {
+		t.Fatalf("expected one sanitized vote line, got %q", card)
+	}
+	line, clipped := strings.CutSuffix(lines[3], "…")
+	if !clipped || utf8.RuneCountInString(line) != maxCardNote {
+		t.Fatalf("vote line was not clipped at %d runes: %q", maxCardNote, lines[3])
 	}
 }
 

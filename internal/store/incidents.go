@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
 )
@@ -210,8 +211,8 @@ WHERE id=? AND decision=''
 // later /spam is refused as already handled), and the audit row's action,
 // scope, reason and signals replaced by the moderator's verdict (so the
 // digest counts a real mute rather than the observation or the dropped
-// probabilistic verdict it started as). When it did not land, only the claim
-// is released, leaving the incident eligible for another try.
+// probabilistic verdict it started as). When it did not land, the claim is
+// released and any new LLM votes are saved without changing the audit action.
 func (db *DB) FinishManualOverride(id int64, verdict domain.Verdict, sanctioned bool) error {
 	return db.Write(func(tx *sql.Tx) error {
 		if sanctioned {
@@ -233,30 +234,55 @@ WHERE id=?`,
 			); err != nil {
 				return err
 			}
+		} else {
+			for _, signal := range verdict.Signals {
+				if signal.Name == llmVotesSignal {
+					if err := replaceAuditVotes(tx, id, signal); err != nil {
+						return err
+					}
+					break
+				}
+			}
 		}
 		_, err := tx.Exec("UPDATE incidents SET decision='' WHERE id=? AND decision=?", id, ManualOverrideClaim)
 		return err
 	})
 }
 
+const llmVotesSignal = "llm_votes"
+
 // A moderator's verdict replaces the audit reasons but retains the media
 // shadow scores and individual LLM votes for evaluating those providers.
-var observationSignals = map[string]bool{"jev_image": true, "llm_votes": true}
+var observationSignals = map[string]bool{"jev_image": true, llmVotesSignal: true}
+
+func replaceAuditVotes(tx *sql.Tx, id int64, votes domain.Signal) error {
+	signals, err := readAuditSignals(tx, id)
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(signals, func(s domain.Signal) bool { return s.Name == llmVotesSignal })
+	if index == -1 {
+		signals = append(signals, votes)
+	} else {
+		signals[index] = votes
+	}
+	b, err := json.Marshal(signals)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE audit SET signals=? WHERE incident_id=?", string(b), id)
+	return err
+}
 
 // withObservations returns the JSON for next plus every observation signal of
 // the incident's current audit row that next does not already carry.
 func withObservations(tx *sql.Tx, id int64, next []domain.Signal) (string, error) {
 	out := append([]domain.Signal(nil), next...)
-	var raw string
-	err := tx.QueryRow("SELECT signals FROM audit WHERE incident_id=? LIMIT 1", id).Scan(&raw)
-	if err != nil && err != sql.ErrNoRows {
+	prev, err := readAuditSignals(tx, id)
+	if err != nil {
 		return "", err
 	}
-	if raw != "" {
-		var prev []domain.Signal
-		if err := json.Unmarshal([]byte(raw), &prev); err != nil {
-			return "", err
-		}
+	if len(prev) != 0 {
 		have := map[string]bool{}
 		for _, s := range next {
 			have[s.Name] = true
@@ -270,4 +296,18 @@ func withObservations(tx *sql.Tx, id int64, next []domain.Signal) (string, error
 	}
 	b, err := json.Marshal(out)
 	return string(b), err
+}
+
+func readAuditSignals(tx *sql.Tx, id int64) ([]domain.Signal, error) {
+	var raw string
+	err := tx.QueryRow("SELECT signals FROM audit WHERE incident_id=? LIMIT 1", id).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil || raw == "" {
+		return nil, err
+	}
+	var signals []domain.Signal
+	err = json.Unmarshal([]byte(raw), &signals)
+	return signals, err
 }

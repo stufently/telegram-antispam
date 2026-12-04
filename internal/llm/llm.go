@@ -114,6 +114,7 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 		vote Vote
 	}
 	done := make(chan answer, len(j.Providers))
+	requireTimelyVote := j.Policy == PolicyConsensus || j.Policy == PolicyAll
 	for i, p := range j.Providers {
 		out.Votes[i].Provider = p.Name()
 		prompt := ""
@@ -129,16 +130,22 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 			}
 			var spam bool
 			var err error
-			var score *float64
-			if scorer, ok := p.(Scorer); ok {
-				value, scoreErr := scorer.Score(ctx, text, prompt)
-				err = scoreErr
-				if err == nil {
-					score = &value
-					spam = value >= scorer.Cutoff()
-				}
+			var value float64
+			scorer, scored := p.(Scorer)
+			if scored {
+				value, err = scorer.Score(ctx, text, prompt)
 			} else {
 				spam, err = p.Classify(ctx, text, prompt)
+			}
+			// A reply queued after the deadline must not supply unanimity.
+			// Check here so a timely vote stays valid if collection is delayed.
+			if requireTimelyVote && err == nil {
+				err = ctx.Err()
+			}
+			var score *float64
+			if scored && err == nil {
+				score = &value
+				spam = value >= scorer.Cutoff()
 			}
 			done <- answer{i: i, vote: Vote{Provider: name, Spam: spam, OK: err == nil, Err: err, Score: score}}
 		}(i, p, out.Votes[i].Provider, prompt)

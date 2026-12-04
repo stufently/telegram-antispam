@@ -135,6 +135,11 @@ rewrites the audit verdict to the moderator's and flips `dry_run` off
 (`FinishManualOverride`), and posts a new card. A row that did sanction, or one
 whose decision is claimed by the enforce button, is refused as already handled.
 
+Automatic promotion of a review-only incident requires an edited-message
+update and fresh evidence. A repeated delivery of the original message leaves
+the review in place. If enforcement of an edited message fails, the transaction
+that releases the claim still records the LLM votes from the updated card.
+
 Copying can also fail without failing. `copyMessages` skips messages it cannot
 copy — a quiz poll, for instance, whose option texts the detectors do judge —
 and returns success regardless, so the id list can come back short or empty. An
@@ -339,7 +344,8 @@ apply. `JEV_TOKEN` overrides the configured credential; Helm can inject it from
 policies, using the same failure counters and evidence-first incident path.
 `consensus` requires unanimous spam for enforcement and routes other outcomes
 with a successful spam vote to review. The card and `llm_votes` audit signal
-record the voting results and available scores.
+record the voting results and available scores. Under `all` and `consensus`,
+a provider response after the context deadline counts as a failure.
 
 `cmd/tg-antispam/llm_stage.go` partitions providers into voters and shadows,
 preserving their configuration indices for per-call prompt resolution.

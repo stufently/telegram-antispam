@@ -255,6 +255,33 @@ func TestFalsePositiveGrantsTrust(t *testing.T) {
 	}
 }
 
+type trustToastPort struct {
+	*fake.Fake
+	answer string
+}
+
+func (p *trustToastPort) AnswerCallback(ctx context.Context, id, text string) error {
+	p.answer = text
+	return p.Fake.AnswerCallback(ctx, id, text)
+}
+
+func TestFalsePositiveTrustToast(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	incidentID := actedIncident(t, db, -100123, 55, 7, domain.ActionDeleteMute, nil)
+	port := &trustToastPort{Fake: fake.New()}
+	h := NewHandler(port, db, map[int64]bool{9: true})
+	h.SetTrustThreshold(5)
+
+	cb := Callback{ID: "cb", Data: encode(ActFalsePositive, strconv.FormatInt(incidentID, 10)), PresserID: 9}
+	if err := h.Handle(t.Context(), cb); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(port.answer, "author trusted in this chat") {
+		t.Fatalf("missing trust confirmation in %q", port.answer)
+	}
+}
+
 func TestHandleFalsePositiveUnbansWhenActionWasBan(t *testing.T) {
 	db := newMigrated(t)
 	defer db.Close()

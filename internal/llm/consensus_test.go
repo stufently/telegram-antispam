@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -62,6 +63,83 @@ func TestConsensusPolicyTable(t *testing.T) {
 			}
 		})
 	})
+}
+
+// Relay cancellation separately so a late reply is ready for collection
+// even though the provider's context has already expired.
+type delayedCollectorContext struct {
+	context.Context
+	done <-chan struct{}
+}
+
+func (c delayedCollectorContext) Done() <-chan struct{} { return c.done }
+
+func TestConsensusLateVoteIsNotCounted(t *testing.T) {
+	for _, tc := range []struct {
+		policy       Policy
+		spam, review bool
+		failed       int
+	}{
+		{PolicyConsensus, false, true, 1},
+		{PolicyAll, false, false, 1},
+		{PolicyAny, true, false, 0},
+	} {
+		t.Run(string(tc.policy), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				deadline, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				done := make(chan struct{})
+				timer := time.AfterFunc(2*time.Second, func() { close(done) })
+				defer timer.Stop()
+				j := Judge{
+					Policy: tc.policy,
+					Providers: []Provider{
+						stub{name: "fast", spam: true},
+						slowConsensusVoter{release: deadline.Done()},
+					},
+				}
+				out := j.Adjudicate(delayedCollectorContext{deadline, done}, "message", "")
+				late := out.Votes[1]
+				if out.Spam != tc.spam || out.Review != tc.review || out.Failed != tc.failed ||
+					late.OK != (tc.failed == 0) || (tc.failed != 0 && !errors.Is(late.Err, context.DeadlineExceeded)) {
+					t.Fatalf("unexpected adjudication after late spam: %+v", out)
+				}
+			})
+		})
+	}
+}
+
+func TestVoteLabelErrorWinsOverSpam(t *testing.T) {
+	vote := Vote{Provider: "jev", Spam: true, Err: errors.New("HTTP 429")}
+	if got := vote.Label(); got != "error" {
+		t.Errorf("Label = %q, want error", got)
+	}
+	if got := EncodeVotes([]Vote{vote}); got != `[{"provider":"jev","vote":"error"}]` {
+		t.Errorf("encoded vote = %q, want error", got)
+	}
+}
+
+func TestEncodeVotesDropsNonFiniteScore(t *testing.T) {
+	nan, inf := math.NaN(), math.Inf(1)
+	got := EncodeVotes([]Vote{
+		{Provider: "nan", OK: true, Spam: true, Score: &nan},
+		{Provider: "inf", OK: true, Score: &inf},
+	})
+	const want = `[{"provider":"nan","vote":"spam"},{"provider":"inf","vote":"ham"}]`
+	if got != want {
+		t.Fatalf("EncodeVotes = %q, want %s", got, want)
+	}
+}
+
+func TestVotesCardLineRejectsInvalid(t *testing.T) {
+	for _, raw := range []string{
+		`[{"provider":"","vote":"spam"}]`,
+		`[{"provider":"x","vote":"maybe"}]`,
+	} {
+		if line, ok := VotesCardLine(raw); ok || line != "" {
+			t.Errorf("VotesCardLine(%s) = %q, %v", raw, line, ok)
+		}
+	}
 }
 
 func TestEncodeVotesNoErrorText(t *testing.T) {

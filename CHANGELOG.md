@@ -23,6 +23,14 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 - **False positive** raises the author's trust count to the configured
   threshold in the source chat and records the grant as `trust_granted`.
 
+### Fixed
+
+- `consensus` and `all` count votes returned after the deadline as failures.
+- A repeated delivery of the same message leaves its review card in place.
+  An edited message can still trigger enforcement with fresh evidence.
+- The audit keeps the LLM votes shown on the updated card when a sanction
+  attempt fails.
+
 ## [0.26.0] - 2026-11-23
 
 ### Changed

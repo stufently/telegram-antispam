@@ -18,6 +18,32 @@ import (
 // detect.TrustSource is expected.
 var _ detect.TrustSource = (*DB)(nil)
 
+func TestGrantTrustSignalDeduplicated(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	const chat, user = -100, 7
+	id, _, err := db.InsertPending(chat, 42, user, 0, false, domain.Verdict{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, threshold := range []int{5, 6} {
+		if granted, err := db.GrantTrustAfterFalsePositive(id, chat, user, threshold); err != nil || !granted {
+			t.Fatalf("grant to %d = %v, %v", threshold, granted, err)
+		}
+	}
+	var raw string
+	if err := db.Read().QueryRow("SELECT signals FROM audit WHERE incident_id=?", id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var signals []domain.Signal
+	if err := json.Unmarshal([]byte(raw), &signals); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(signals, []domain.Signal{{Name: "trust_granted", Detail: "false_positive"}}) {
+		t.Fatalf("expected one grant signal, got %s", raw)
+	}
+}
+
 func TestGrantTrustAfterFalsePositive(t *testing.T) {
 	const chatID = int64(-100)
 	for _, tc := range []struct {

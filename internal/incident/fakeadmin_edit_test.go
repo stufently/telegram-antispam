@@ -56,6 +56,7 @@ func newEditRig(t *testing.T) (*store.DB, *editEvidencePort, *Machine, domain.In
 		t.Fatalf("edit must trigger hard rule: %+v", spam)
 	}
 	edited := original
+	edited.Edited = true
 	edited.DryRun, edited.Verdict, edited.Tokens = false, spam, detect.Tokenize(detect.Normalize(msg))
 	if err := m.Handle(context.Background(), original); err != nil {
 		t.Fatal(err)
@@ -200,7 +201,9 @@ func TestReviewEditPromotesAllReviewKinds(t *testing.T) {
 					t.Fatal(err)
 				}
 				// An edited album part still promotes and deletes the whole album.
-				requireEditPromotion(t, m, p, autoIncident(false))
+				edited := autoIncident(false)
+				edited.Edited = true
+				requireEditPromotion(t, m, p, edited)
 				if !reflect.DeepEqual(p.LastDelete.IDs, []int{ovMsg, ovMsg + 1}) {
 					t.Fatalf("album only partly deleted: %v", p.LastDelete.IDs)
 				}
