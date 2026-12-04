@@ -335,9 +335,11 @@ Missing, null, malformed or out-of-range answers count as failures. Response
 bodies and transport URLs never enter JEV error logs. Per-chat prompts replace
 the question instructions on each call; generative tuning parameters do not
 apply. `JEV_TOKEN` overrides the configured credential; Helm can inject it from
-`llmSecret.jevKey`. Voting JEV uses the existing `any`/`all` consensus, failure counters,
-borderline/always-for-untrusted selection and evidence-first incident path.
-It introduces neither a veto nor a new immunity bypass.
+`llmSecret.jevKey`. Voting JEV participates in the `any`, `all`, and `consensus`
+policies, using the same failure counters and evidence-first incident path.
+`consensus` requires unanimous spam for enforcement and routes other outcomes
+with a successful spam vote to review. The card and `llm_votes` audit signal
+record the voting results and available scores.
 
 `cmd/tg-antispam/llm_stage.go` partitions providers into voters and shadows,
 preserving their configuration indices for per-call prompt resolution.

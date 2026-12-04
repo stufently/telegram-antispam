@@ -494,9 +494,9 @@ func (l LLM) ProviderPromptFor(i int, chatID int64) string {
 type LLM struct {
 	// Enabled turns the borderline LLM stage on. Default: false.
 	Enabled *bool `yaml:"enabled"`
-	// Policy combines multiple providers' verdicts: "any" (spam if any says
-	// spam) or "all" (spam only if all agree). Default: "any". Ignored with a
-	// single provider.
+	// Policy combines votes. "any" flags any successful spam vote. "all"
+	// requires unanimous spam. "consensus" also requires unanimity to act
+	// and sends other outcomes with a spam vote to review. Default: "any".
 	Policy string `yaml:"policy"`
 	// BorderlineBand is the width below BayesThreshold within which a message
 	// is sent to the LLM. Must be > 0 for the stage to ever run. Default: 0.5.
@@ -1122,9 +1122,9 @@ func (c *Config) Validate() error {
 	}
 	if c.LLM.Enabled != nil && *c.LLM.Enabled {
 		switch c.LLM.Policy {
-		case "any", "all":
+		case "any", "all", "consensus":
 		default:
-			return fmt.Errorf("llm.policy must be any|all, got %q", c.LLM.Policy)
+			return fmt.Errorf("llm.policy must be any|all|consensus, got %q", c.LLM.Policy)
 		}
 		if len(c.LLM.Providers) == 0 {
 			return fmt.Errorf("llm.enabled is true but no llm.providers are configured")

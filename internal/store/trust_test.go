@@ -2,10 +2,13 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stufently/telegram-antispam/internal/detect"
+	"github.com/stufently/telegram-antispam/internal/domain"
 )
 
 // Compile-time assertion that *DB satisfies detect.TrustSource. This lives
@@ -14,6 +17,76 @@ import (
 // is checked here, and wiring code elsewhere passes *store.DB where a
 // detect.TrustSource is expected.
 var _ detect.TrustSource = (*DB)(nil)
+
+func TestGrantTrustAfterFalsePositive(t *testing.T) {
+	const chatID = int64(-100)
+	for _, tc := range []struct {
+		name                               string
+		userID                             int64
+		before, threshold, after, userRows int
+		granted                            bool
+	}{
+		{"existing user", 7, 1, 5, 5, 1, true},
+		{"new user", 7, 0, 5, 5, 1, true},
+		{"already trusted", 7, 6, 5, 6, 1, false},
+		{"disabled", 7, 0, 0, 0, 0, false},
+		{"no user", 0, 0, 5, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			for range tc.before {
+				if _, err := db.BumpTrust(chatID, tc.userID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original := domain.Signal{Name: "llm"}
+			id, _, err := db.InsertPending(chatID, 42, tc.userID, 0, false, domain.Verdict{Signals: []domain.Signal{original}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := db.GrantTrustAfterFalsePositive(id, chatID, tc.userID, tc.threshold); err != nil || got != tc.granted {
+				t.Fatalf("first grant = %v, %v, want %v", got, err, tc.granted)
+			}
+			if got, err := db.GrantTrustAfterFalsePositive(id, chatID, tc.userID, tc.threshold); err != nil || got {
+				t.Fatalf("second grant = %v, %v, want no change", got, err)
+			}
+			if count, err := db.TrustCount(chatID, tc.userID); err != nil || count != tc.after {
+				t.Fatalf("trust count = %d, %v, want %d", count, err, tc.after)
+			}
+			var rows int
+			if err := db.Read().QueryRow("SELECT COUNT(*) FROM users").Scan(&rows); err != nil || rows != tc.userRows {
+				t.Fatalf("users rows = %d, %v, want %d", rows, err, tc.userRows)
+			}
+			var raw string
+			if err := db.Read().QueryRow("SELECT signals FROM audit WHERE incident_id=?", id).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var signals []domain.Signal
+			if err := json.Unmarshal([]byte(raw), &signals); err != nil {
+				t.Fatal(err)
+			}
+			want := []domain.Signal{original}
+			if tc.granted {
+				want = append(want, domain.Signal{Name: "trust_granted", Detail: "false_positive"})
+			}
+			if !slices.Equal(signals, want) {
+				t.Fatalf("audit signals = %s, want %+v", raw, want)
+			}
+		})
+	}
+
+	t.Run("missing audit rolls back grant", func(t *testing.T) {
+		db := newMigrated(t)
+		defer db.Close()
+		if got, err := db.GrantTrustAfterFalsePositive(1, chatID, 7, 5); err == nil || got {
+			t.Fatalf("grant without audit row = %v, %v, want an error", got, err)
+		}
+		if count, err := db.TrustCount(chatID, 7); err != nil || count != 0 {
+			t.Fatalf("trust count after rollback = %d, %v", count, err)
+		}
+	})
+}
 
 func TestBumpTrustIncrementsAndReturnsCount(t *testing.T) {
 	db := newMigrated(t)

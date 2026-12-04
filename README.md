@@ -44,7 +44,7 @@ detection · Kubernetes / Helm · Docker · Prometheus · tg-spam alternative ·
   detection over a rolling window.
 - **Optional LLM adjudication (opt-in)** — for messages whose Bayes score sits near the
   threshold (or, with `always_for_untrusted`, for every newcomer message), consult OpenAI,
-  Anthropic and/or JEV with an `any`/`all` consensus policy.
+  Anthropic and/or JEV with an `any`, `all`, or `consensus` voting policy.
   **Disabled by default** — no message text ever leaves the process unless you opt in.
 - **Captionless-media review** — a newcomer's photo, video or sticker with (almost) no
   caption reaches no text detector at all: rules, Bayes and the LLM all read words. Such a
@@ -283,7 +283,7 @@ reasoning models — others (gpt-4o-mini) reject it. In `config.yaml`:
 ```yaml
 llm:
   enabled: true
-  policy: any            # any | all (consensus across providers)
+  policy: any            # any | all | consensus
   borderline_band: 0.5   # how close to the Bayes threshold triggers a check
   providers:
     - kind: openai
@@ -329,6 +329,14 @@ spam classification policy, not a request to generate prose. JEV ignores
 as provider failures and cannot supply a spam vote. Existing LLM metrics count
 only voting providers. With `any`, another successful voter can still vote spam;
 `all` requires every voting provider to succeed and agree.
+
+With `consensus`, unanimous spam triggers the configured action. When at least
+one voter says spam and another says ham or fails, the bot sends an admin card
+with **Spam: enforce now** for manual review. With no successful spam votes,
+the LLM raises no incident. Under every policy, LLM incident cards and audit
+records include voting providers' results and any available scores. Marking an
+incident **False positive** raises the user's trust count in that chat to the
+configured threshold, so their subsequent messages skip the Bayes and LLM stages.
 
 To evaluate JEV without affecting moderation, keep OpenAI voting and add JEV
 with `shadow: true` and its own question:

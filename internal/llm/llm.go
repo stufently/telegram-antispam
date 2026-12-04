@@ -1,7 +1,7 @@
 // Package llm implements the optional borderline-only LLM adjudication stage
 // (spec §5.4). It runs configured external classification APIs over a message whose
-// Bayes score sits near the threshold and combines their verdicts under a
-// consensus policy. It is entirely opt-in (config-gated) because it sends
+// Bayes score sits near the threshold and combines their verdicts under the
+// configured voting policy. It is entirely opt-in (config-gated) because it sends
 // message text to an external service (spec §9 privacy rules).
 //
 // Fail-open by design: any provider or transport error errs toward "not spam"
@@ -55,6 +55,9 @@ const (
 	// successfully and all of them said spam. Any error breaks unanimity and
 	// yields "not spam".
 	PolicyAll Policy = "all"
+	// PolicyConsensus acts on unanimous spam and sends split votes with at
+	// least one successful spam vote to manual review.
+	PolicyConsensus Policy = "consensus"
 )
 
 // Judge runs the configured providers concurrently and reduces their answers
@@ -62,12 +65,6 @@ const (
 type Judge struct {
 	Providers []Provider
 	Policy    Policy
-}
-
-// result pairs a provider's spam verdict with whether the call succeeded.
-type result struct {
-	spam bool
-	ok   bool
 }
 
 // Outcome is the result of one adjudication: the verdict plus how the
@@ -81,13 +78,14 @@ type result struct {
 // a dead paid stage is visible instead of silently degrading detection.
 type Outcome struct {
 	Votes  []Vote // one per provider, in Providers order
-	Spam   bool   // the consensus verdict (false when the policy is unmet)
+	Spam   bool   // the voting verdict (false when the policy is unmet)
+	Review bool   // a successful spam vote without unanimity under PolicyConsensus
 	Failed int    // providers that errored, or never answered before ctx died
 	Total  int    // providers asked
 	Err    error  // one representative failure, for logging
 }
 
-// Adjudicate returns the consensus verdict together with how many providers
+// Adjudicate returns the voting verdict together with how many providers
 // failed to answer. It is fail-open: with no providers, or when errors
 // prevent the policy from being met, Spam is false. Providers run
 // concurrently; Adjudicate returns once all have answered or ctx is done.
@@ -112,12 +110,9 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 		return out
 	}
 	type answer struct {
-		i     int
-		res   result
-		err   error
-		score *float64
+		i    int
+		vote Vote
 	}
-	results := make([]result, len(j.Providers))
 	done := make(chan answer, len(j.Providers))
 	for i, p := range j.Providers {
 		out.Votes[i].Provider = p.Name()
@@ -128,7 +123,7 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 		if calls != nil {
 			calls.Add(1)
 		}
-		go func(i int, p Provider, prompt string) {
+		go func(i int, p Provider, name, prompt string) {
 			if calls != nil {
 				defer calls.Done()
 			}
@@ -145,21 +140,21 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 			} else {
 				spam, err = p.Classify(ctx, text, prompt)
 			}
-			done <- answer{i: i, res: result{spam: spam, ok: err == nil}, err: err, score: score}
-		}(i, p, prompt)
+			done <- answer{i: i, vote: Vote{Provider: name, Spam: spam, OK: err == nil, Err: err, Score: score}}
+		}(i, p, out.Votes[i].Provider, prompt)
 	}
 	received := make([]bool, len(j.Providers))
 	answered := 0
 	record := func(a answer) {
 		answered++
-		results[a.i] = a.res
 		received[a.i] = true
-		out.Votes[a.i] = Vote{Provider: out.Votes[a.i].Provider, Spam: a.res.spam, OK: a.res.ok, Err: a.err, Score: a.score}
-		if a.err != nil {
+		out.Votes[a.i] = a.vote
+		if a.vote.Err != nil {
 			out.Failed++
-			out.Err = a.err
+			out.Err = a.vote.Err
 		}
 	}
+collect:
 	for answered < len(j.Providers) {
 		// Answers that have ALREADY arrived are taken first, before the
 		// deadline is honoured. A plain two-case select would pick at
@@ -188,38 +183,30 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 			if out.Err == nil {
 				out.Err = ctx.Err()
 			}
-			// Still apply the policy to what DID arrive. Under "any", a
-			// provider that already answered spam is a spam verdict; the
-			// slow one cannot retract it. Under "all", the unanswered slot
-			// stays not-ok, so unanimity fails and the result is not-spam —
-			// fail-open, as before.
-			out.Spam = decide(j.Policy, results)
-			return out
+			// The outstanding slots remain not-ok, so they cannot supply a
+			// spam vote and they break unanimity.
+			break collect
 		}
 	}
-	out.Spam = decide(j.Policy, results)
+	out.Spam, out.Review = decide(j.Policy, out.Votes)
 	return out
 }
 
-// decide applies the consensus policy to collected results. PolicyAll (the
-// default for an unknown value) demands every provider succeed and agree on
-// spam; PolicyAny needs one successful spam vote.
-func decide(policy Policy, results []result) bool {
+func decide(policy Policy, votes []Vote) (spam, review bool) {
+	spamVotes := 0
+	for _, v := range votes {
+		if v.OK && v.Spam {
+			spamVotes++
+		}
+	}
+	unanimous := spamVotes > 0 && spamVotes == len(votes)
 	switch policy {
 	case PolicyAny:
-		for _, r := range results {
-			if r.ok && r.spam {
-				return true
-			}
-		}
-		return false
-	default: // PolicyAll and any unknown policy: safest is unanimity
-		for _, r := range results {
-			if !r.ok || !r.spam {
-				return false
-			}
-		}
-		return true
+		return spamVotes > 0, false
+	case PolicyConsensus:
+		return unanimous, spamVotes > 0 && !unanimous
+	default: // PolicyAll or an unknown policy
+		return unanimous, false
 	}
 }
 

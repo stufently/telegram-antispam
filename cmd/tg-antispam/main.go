@@ -620,6 +620,7 @@ func main() {
 		return livePort.DeleteMessages(workCtx, chatID, ids)
 	})
 	adminHandler = admin.NewHandler(livePort, db, operatorSet(cfg))
+	adminHandler.SetTrustThreshold(*cfg.Detection.TrustThreshold)
 	// bayesScopeFor decides whose corpus a chat is scored against. In
 	// per_chat mode the chat's own scope is ADDITIVE: bayesAdapter reads it
 	// on top of the shared corpus, so a chat nobody has trained yet scores
@@ -886,21 +887,14 @@ func main() {
 	mediaShadow := newMediaShadow(cfg.Detection, livePort, reg)
 	// decideWith runs the pure cascade, then — for a non-actionable
 	// "bayes_borderline" result and only when the LLM stage is enabled —
-	// consults the LLM judge. A spam consensus upgrades the verdict to an
-	// actionable "llm" incident. Runs on the per-chat sequencer worker, so a
+	// consults the LLM judge, which can return a spam or review-only verdict.
+	// This runs on the per-chat sequencer worker, so a
 	// blocking LLM call delays only that chat's queue, never all updates.
 	decideWith := func(m domain.Message, edited bool) (domain.Verdict, bool) {
 		v, ok := cascade.Decide(m, edited)
 		if !ok && stage != nil && hasBorderline(v) {
-			if stage.adjudicate(workCtx, m) {
-				v = domain.Verdict{
-					Action:     cfg.Action,
-					Scope:      domain.ScopeGlobal,
-					Confidence: 1.0,
-					Signals:    []domain.Signal{{Name: "llm"}},
-					Reason:     "llm",
-				}
-				ok = true
+			if lv, hit := stage.adjudicate(workCtx, m).Verdict(cfg.Action); hit {
+				v, ok = lv, true
 			}
 		}
 		// Review fallback (media, keyboard, admin name), last: only when the

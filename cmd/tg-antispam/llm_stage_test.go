@@ -91,7 +91,7 @@ func TestLLMStageShadowNeverVotes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, reg, done, _ := stageSetup(stageFake{name: "voter", spam: tc.vote}, stageFake{name: "observer", spam: tc.shadow, err: tc.err})
-			if got := s.adjudicate(context.Background(), domain.Message{Text: "private text"}); got != tc.vote {
+			if got := s.adjudicate(context.Background(), domain.Message{Text: "private text"}).Spam; got != tc.vote {
 				t.Fatalf("got %v", got)
 			}
 			stageWait(t, done)
@@ -108,7 +108,7 @@ func TestLLMStageShadowNeverVotes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	returned := make(chan bool, 1)
-	go func() { returned <- s.adjudicate(ctx, domain.Message{}) }()
+	go func() { returned <- s.adjudicate(ctx, domain.Message{}).Spam }()
 	select {
 	case spam := <-returned:
 		if !spam {
@@ -161,7 +161,7 @@ func TestLLMStageMetrics(t *testing.T) {
 	reg = ops.NewRegistry()
 	s = newLLMStage(cfg, []llm.Provider{stageFake{name: "good", spam: true}, stageFake{name: "bad", err: errors.New("bad")}}, reg, time.Second)
 	s.logf = func(string, ...any) {}
-	if s.shadow != nil || !s.adjudicate(context.Background(), domain.Message{}) {
+	if s.shadow != nil || !s.adjudicate(context.Background(), domain.Message{}).Spam {
 		t.Fatal("wrong voting stage")
 	}
 	requireMetric(t, reg, `tg_antispam_llm_checks_total{result="spam"} 1`)
@@ -223,6 +223,22 @@ func TestLLMStageVerdictLog(t *testing.T) {
 				t.Fatalf("message text leaked into the log: %q", got)
 			}
 		})
+	}
+}
+
+func TestLLMStageConsensusReviewMetric(t *testing.T) {
+	cfg := config.LLM{Policy: "consensus", Providers: []config.LLMProvider{{}, {}}}
+	reg := ops.NewRegistry()
+	s := newLLMStage(cfg, []llm.Provider{stageFake{name: "jev", spam: true}, stageFake{name: "openai"}}, reg, time.Second)
+	var logs stageLog
+	s.logf = logs.printf
+	out := s.adjudicate(context.Background(), domain.Message{ChatID: -100, MessageID: 42, Text: "private text"})
+	if !out.Review || out.Spam {
+		t.Fatalf("adjudication did not produce review only: %+v", out)
+	}
+	requireMetric(t, reg, `tg_antispam_llm_checks_total{result="review"} 1`)
+	if got := logs.text(); got != "llm verdict: chat=-100 msg=42 votes=[jev=spam openai=ham] result=review\n" {
+		t.Fatalf("review verdict log = %q", got)
 	}
 }
 

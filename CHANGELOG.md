@@ -8,6 +8,21 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-04
+
+### Added
+
+- `llm.policy: consensus` acts on unanimous spam and sends other results
+  with a successful spam vote to moderator review.
+- LLM incident cards show provider votes and available scores. The audit
+  records them in `llm_votes` under every voting policy.
+- `tg_antispam_llm_checks_total` records split consensus outcomes as `review`.
+
+### Changed
+
+- **False positive** raises the author's trust count to the configured
+  threshold in the source chat and records the grant as `trust_granted`.
+
 ## [0.26.0] - 2026-11-23
 
 ### Changed

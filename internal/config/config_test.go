@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -452,6 +453,21 @@ func TestLLMEnabledValidationErrors(t *testing.T) {
 				t.Fatalf("%s: expected validation error", name)
 			}
 		})
+	}
+}
+
+func TestValidateLLMPolicyConsensus(t *testing.T) {
+	const prefix = baseValidYAML + "llm:\n  enabled: true\n  policy: "
+	const suffix = "\n  providers:\n    - kind: openai\n      api_key: k\n      model: m\n"
+	cfg, err := Parse([]byte(prefix + "consensus" + suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLM.Policy != "consensus" {
+		t.Fatalf("policy = %q, want consensus", cfg.LLM.Policy)
+	}
+	if _, err := Parse([]byte(prefix + "majority" + suffix)); err == nil || !strings.Contains(err.Error(), "any|all|consensus") {
+		t.Fatalf("invalid policy error = %v, want policy choices", err)
 	}
 }
 

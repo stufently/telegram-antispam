@@ -99,10 +99,11 @@ func ParseCallback(data string) (Action, string, bool) {
 // RBAC: the presser must be a global operator or an admin of the incident's
 // source chat.
 type Handler struct {
-	port      telegram.Port
-	db        *store.DB
-	operators map[int64]bool
-	trainer   func(chatID int64, label string, tokens []string) error
+	port           telegram.Port
+	db             *store.DB
+	operators      map[int64]bool
+	trainer        func(chatID int64, label string, tokens []string) error
+	trustThreshold int
 	// enforcer applies the sanction to an incident that was only reported.
 	// It is injected rather than implemented here because the sanction lives
 	// in incident.Machine, and admin must not grow a second copy of that
@@ -133,6 +134,12 @@ func NewHandler(port telegram.Port, db *store.DB, operators map[int64]bool) *Han
 // one per chat), and this package has no business knowing it.
 func (h *Handler) SetTrainer(t func(chatID int64, label string, tokens []string) error) {
 	h.trainer = t
+}
+
+// SetTrustThreshold configures the startup trust threshold for False positive.
+// The default of zero disables the trust grant.
+func (h *Handler) SetTrustThreshold(n int) {
+	h.trustThreshold = n
 }
 
 // SetEnforcer installs the callback that applies a sanction to a reported-only
@@ -314,7 +321,18 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 			return "", err
 		}
 		trained := h.train(inc, "ham")
-		return joinReply("marked false positive", lifted, trained), nil
+		trust := ""
+		if h.trustThreshold > 0 && inc.SenderChatID == 0 && inc.UserID != 0 {
+			granted, err := h.db.GrantTrustAfterFalsePositive(inc.ID, inc.ChatID, inc.UserID, h.trustThreshold)
+			switch {
+			case err != nil:
+				log.Printf("incident %d: grant trust after false positive: %v", inc.ID, err)
+				trust = "could not grant trust"
+			case granted:
+				trust = "author trusted in this chat"
+			}
+		}
+		return joinReply("marked false positive", lifted, trained, trust), nil
 
 	case ActConfirmSpam:
 		res, err := RecordConfirmation(h.db, inc, "user", h.trainer)
@@ -645,13 +663,15 @@ func (h *Handler) deleteEvidence(ctx context.Context, incidentID int64, card sto
 
 // joinReply assembles the callback toast from the decision and any optional
 // side effects, keeping it short enough for Telegram's callback answer.
-func joinReply(decision, lifted, trained string) string {
+func joinReply(decision, lifted string, effects ...string) string {
 	parts := []string{decision}
 	if lifted != "" {
 		parts = append(parts, lifted+" (deleted messages cannot be restored)")
 	}
-	if trained != "" {
-		parts = append(parts, trained)
+	for _, effect := range effects {
+		if effect != "" {
+			parts = append(parts, effect)
+		}
 	}
 	return strings.Join(parts, "; ")
 }

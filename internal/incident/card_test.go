@@ -21,6 +21,21 @@ func cardIncident() domain.Incident {
 	}
 }
 
+func TestCardShowsLLMVotes(t *testing.T) {
+	inc := cardIncident()
+	inc.Verdict.Signals = []domain.Signal{{
+		Name: "llm_votes", Detail: `[{"provider":"openai","vote":"ham"},{"provider":"jev","vote":"spam","score":0.73}]`,
+	}}
+	if card := formatCard(18, inc, "test chat", "", true); !strings.Contains(card, "\nllm votes: openai=ham jev=spam(0.730)") {
+		t.Fatalf("missing vote line in card:\n%s", card)
+	}
+
+	inc.Verdict.Signals[0].Detail = "broken JSON"
+	if card := formatCard(18, inc, "test chat", "", true); strings.Contains(card, "llm votes:") {
+		t.Fatalf("invalid detail yielded a vote line:\n%s", card)
+	}
+}
+
 // TestCardSaysWhereAndWho is the whole reason the card has a header: an
 // evidence copy carries no origin, so without these lines a moderator sees
 // spam and cannot tell which chat it came from or whose account posted it.

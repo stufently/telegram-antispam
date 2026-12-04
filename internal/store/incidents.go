@@ -239,12 +239,9 @@ WHERE id=?`,
 	})
 }
 
-// observationSignals name signals that record an observation rather than a
-// reason for the verdict (today: the media shadow's jev_image scores). A
-// moderator's verdict replaces the audit row's reasons, but an observation
-// already shown on the card stays: dropping it would silently remove the
-// incident from the shadow's evaluation exactly when a moderator acted on it.
-var observationSignals = map[string]bool{"jev_image": true}
+// A moderator's verdict replaces the audit reasons but retains the media
+// shadow scores and individual LLM votes for evaluating those providers.
+var observationSignals = map[string]bool{"jev_image": true, "llm_votes": true}
 
 // withObservations returns the JSON for next plus every observation signal of
 // the incident's current audit row that next does not already carry.

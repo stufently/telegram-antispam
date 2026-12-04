@@ -1,6 +1,56 @@
 package store
 
-import "database/sql"
+import (
+	"database/sql"
+	"encoding/json"
+
+	"github.com/stufently/telegram-antispam/internal/domain"
+)
+
+// GrantTrustAfterFalsePositive raises the author's trust count to the
+// configured threshold and records the grant in the same transaction.
+func (db *DB) GrantTrustAfterFalsePositive(incidentID, chatID, userID int64, threshold int) (granted bool, err error) {
+	if threshold <= 0 || userID == 0 {
+		return false, nil
+	}
+	err = db.Write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`
+INSERT INTO users(chat_id, user_id, meaningful_count)
+VALUES(?, ?, ?)
+ON CONFLICT(chat_id, user_id) DO UPDATE SET
+	meaningful_count = excluded.meaningful_count
+WHERE users.meaningful_count < excluded.meaningful_count`, chatID, userID, threshold)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		granted = true
+		var raw string
+		if err := tx.QueryRow("SELECT signals FROM audit WHERE incident_id=? LIMIT 1", incidentID).Scan(&raw); err != nil {
+			return err
+		}
+		var signals []domain.Signal
+		if err := json.Unmarshal([]byte(raw), &signals); err != nil {
+			return err
+		}
+		const signal = "trust_granted"
+		for _, s := range signals {
+			if s.Name == signal {
+				return nil
+			}
+		}
+		b, err := json.Marshal(append(signals, domain.Signal{Name: signal, Detail: "false_positive"}))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE audit SET signals=? WHERE incident_id=?", string(b), incidentID)
+		return err
+	})
+	return granted && err == nil, err
+}
 
 // BumpTrust increments the meaningful-message counter for (chatID, userID)
 // and returns the new count. The users row is created on first use.

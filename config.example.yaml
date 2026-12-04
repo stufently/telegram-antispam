@@ -392,9 +392,11 @@ llm:
   # reasoning support (gpt-4o-mini) reject the key, and a rejected call fails
   # open as "not spam", so set it explicitly only for reasoning models.
   # reasoning_effort: medium
-  # Combine voting providers: "any" (spam if any voter says spam) or
-  # "all" (spam only if all voters agree). Shadow providers never vote.
-  # Default: "any".
+  # "any" (default) acts on any successful spam vote.
+  # "all" acts only when every voter successfully votes spam.
+  # "consensus" acts on unanimous spam and sends other outcomes with a
+  # successful spam vote for moderator review. With no spam votes, there
+  # is no LLM incident. Shadow providers never vote.
   policy: any
   # Width below bayes_threshold within which a message is sent to the LLM.
   # Must be > 0 for the stage to run. Default: 0.5.

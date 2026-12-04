@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stufently/telegram-antispam/internal/detect"
 	"github.com/stufently/telegram-antispam/internal/domain"
 	"github.com/stufently/telegram-antispam/internal/store"
 	"github.com/stufently/telegram-antispam/internal/telegram"
@@ -193,6 +194,64 @@ func TestHandleFalsePositiveUnmutesAndTrainsHam(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0].label != "ham" {
 		t.Fatalf("trainer calls = %v, want one ham call", calls)
+	}
+}
+
+func TestFalsePositiveGrantsTrust(t *testing.T) {
+	const chatID, userID, threshold = -100123, 7, 5
+	for _, tc := range []struct {
+		name         string
+		senderChatID int64
+		enable       bool
+		wantTrust    bool
+	}{
+		{"user", 0, true, true},
+		{"channel", -100999, true, false},
+		{"default threshold", 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			if _, err := db.BumpTrust(chatID, userID); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := db.InsertPending(chatID, 55, userID, tc.senderChatID, false, domain.Verdict{Action: domain.ActionBan})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetIncidentState(id, domain.StateDone); err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(fake.New(), db, map[int64]bool{9: true})
+			if tc.enable {
+				h.SetTrustThreshold(threshold)
+			}
+			cb := Callback{ID: "cb", Data: encode(ActFalsePositive, strconv.FormatInt(id, 10)), PresserID: 9}
+			if err := h.Handle(context.Background(), cb); err != nil {
+				t.Fatal(err)
+			}
+			if got := detect.IsTrusted(db, chatID, userID, threshold); got != tc.wantTrust {
+				t.Fatalf("IsTrusted = %v, want %v", got, tc.wantTrust)
+			}
+			wantCount := 1
+			if tc.wantTrust {
+				wantCount = threshold
+			}
+			if count, err := db.TrustCount(chatID, userID); err != nil || count != wantCount {
+				t.Fatalf("trust count = %d, %v, want %d", count, err, wantCount)
+			}
+			rows, err := db.IncidentsWithSignal("trust_granted", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantTrust {
+				if len(rows) != 1 || rows[0].ID != id || rows[0].Detail != "false_positive" {
+					t.Fatalf("missing trust audit signal: %+v", rows)
+				}
+			} else if len(rows) != 0 {
+				t.Fatalf("unexpected trust audit signal: %+v", rows)
+			}
+		})
 	}
 }
 

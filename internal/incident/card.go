@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
+	"github.com/stufently/telegram-antispam/internal/llm"
 	"github.com/stufently/telegram-antispam/internal/mediashadow"
 )
 
@@ -72,6 +73,14 @@ func formatCard(id int64, inc domain.Incident, chatTitle, note string, willAct b
 	for _, sig := range inc.Verdict.Signals {
 		if sig.Name == "fake_admin" && sig.Detail != "" {
 			fmt.Fprintf(&b, "\nmatch: %s", clip(sanitize(sig.Detail), maxCardNote))
+			break
+		}
+	}
+	for _, sig := range inc.Verdict.Signals {
+		if sig.Name == llm.SignalLLMVotes {
+			if line, ok := llm.VotesCardLine(sig.Detail); ok {
+				fmt.Fprintf(&b, "\n%s", clip(sanitize(line), maxCardNote))
+			}
 			break
 		}
 	}
