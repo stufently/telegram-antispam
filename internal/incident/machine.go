@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
+	"github.com/stufently/telegram-antispam/internal/llm"
 	"github.com/stufently/telegram-antispam/internal/store"
 	"github.com/stufently/telegram-antispam/internal/telegram"
 )
@@ -133,9 +135,11 @@ func (m *Machine) handle(ctx context.Context, inc domain.Incident, freshOut *boo
 		if isManual(inc.Verdict) {
 			return m.override(ctx, id, inc, freshOut)
 		}
-		// A review card must not immunize a later spam edit. Keep the live
-		// gate here: the manual override path deliberately bypasses dry-run.
-		if inc.Edited && !inc.DryRun && !inc.Verdict.ReviewOnly && inc.Verdict.IsActionable() && inc.Verdict.Action != domain.ActionQuarantine {
+		// Repeated LLM calls can change their vote on the same text. Require
+		// an edit before promoting a review on the strength of an LLM verdict.
+		// Other detectors can surface new information on redelivery.
+		if !inc.DryRun && !inc.Verdict.ReviewOnly && inc.Verdict.IsActionable() &&
+			inc.Verdict.Action != domain.ActionQuarantine && (inc.Edited || !isLLMVerdict(inc.Verdict)) {
 			return m.override(ctx, id, inc, freshOut)
 		}
 		// reprocess guard: this incident was already recorded, so evidence
@@ -143,14 +147,14 @@ func (m *Machine) handle(ctx context.Context, inc domain.Incident, freshOut *boo
 		return nil
 	}
 
-	_, err = m.process(ctx, id, inc)
+	_, _, err = m.process(ctx, id, inc)
 	return err
 }
 
 // process runs the evidence-first path for both a new incident and a claimed
-// review being promoted after an edit. Its result records whether enforcement
-// landed even when deletion or the final state write failed.
-func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (sanctioned bool, err error) {
+// review being promoted. It reports card registration and enforcement
+// separately so a later failure can still be reconciled with the audit.
+func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (sanctioned, cardRecorded bool, err error) {
 	// pending/evidenced are reserved for work that may still sanction, or may
 	// have: a finished attempt that provably applied nothing is recorded as
 	// not_acted at the point it stops, so it cannot strand a captcha mute.
@@ -252,21 +256,22 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 			msg.Buttons = m.buttonsFor(key, false)
 		}
 		sendErr := m.sendCard(ctx, id, msg)
+		cardRecorded = sendErr == nil
 		if !acting {
 			if sendErr != nil {
 				err := fmt.Errorf("evidence copy failed (%v), admins not notified either: %w", copyErr, sendErr)
 				m.logOutcome(id, inc, "not enforced", "stage=admin_notify", err)
-				return sanctioned, err
+				return sanctioned, cardRecorded, err
 			}
 			err := fmt.Errorf("evidence copy failed, not acting on a probabilistic verdict: %w", copyErr)
 			m.logOutcome(id, inc, "not enforced", "stage=evidence_copy", err)
-			return sanctioned, err
+			return sanctioned, cardRecorded, err
 		}
 		if sendErr != nil {
 			m.setState(id, domain.StateNotActed)
 			err := fmt.Errorf("send admin: %w", sendErr)
 			m.logOutcome(id, inc, "not enforced", "stage=admin_notify", err)
-			return sanctioned, err
+			return sanctioned, cardRecorded, err
 		}
 	} else {
 		key := fmt.Sprintf("%d", id)
@@ -313,13 +318,14 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 			m.setState(id, domain.StateNotActed)
 			err = fmt.Errorf("send admin: %w", err)
 			m.logOutcome(id, inc, "not enforced", "stage=admin_notify", err)
-			return sanctioned, err
+			return sanctioned, cardRecorded, err
 		}
+		cardRecorded = true
 		if err := m.repo.AddEvidence(id, m.adminChatID, adminIDs); err != nil {
 			m.setState(id, domain.StateNotActed)
 			err = fmt.Errorf("save evidence: %w", err)
 			m.logOutcome(id, inc, "not enforced", "stage=evidence_store", err)
-			return sanctioned, err
+			return sanctioned, cardRecorded, err
 		}
 		m.setState(id, domain.StateEvidenced)
 	}
@@ -330,14 +336,14 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 	// the two disagreeing is a real mute nobody asked for.
 	if inc.DryRun || inc.Verdict.ReviewOnly {
 		m.logOutcome(id, inc, "not enforced", fmt.Sprintf("dry_run=%t review_only=%t", inc.DryRun, inc.Verdict.ReviewOnly), nil)
-		return sanctioned, m.repo.SetIncidentState(id, domain.StateDone)
+		return sanctioned, cardRecorded, m.repo.SetIncidentState(id, domain.StateDone)
 	}
 
 	// 2-3. sanction, then delete the originals.
 	out := m.enforce(ctx, id, inc, prior)
 	sanctioned = out.Sanctioned
 	if out.Err != nil {
-		return sanctioned, out.Err
+		return sanctioned, cardRecorded, out.Err
 	}
 
 	if m.EphemeralNotice && m.EphemeralText != "" && inc.Sender.UserID != 0 {
@@ -347,7 +353,7 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 		_, _ = m.port.SendEphemeral(ctx, inc.ChatID, inc.Sender.UserID, m.EphemeralText)
 	}
 
-	return sanctioned, m.repo.SetIncidentState(id, domain.StateDone)
+	return sanctioned, cardRecorded, m.repo.SetIncidentState(id, domain.StateDone)
 }
 
 // actsWithoutEvidence reports whether a verdict may be enforced when the
@@ -404,6 +410,12 @@ func isManual(v domain.Verdict) bool {
 	return false
 }
 
+func isLLMVerdict(v domain.Verdict) bool {
+	return v.Reason == llm.SignalLLM || slices.ContainsFunc(v.Signals, func(signal domain.Signal) bool {
+		return signal.Name == llm.SignalLLM
+	})
+}
+
 // override reuses the atomic manual-override claim for a moderator's verdict
 // or for an automatic promotion of a review-only incident. Automatic callers
 // are gated by live mode in handle and by the stored quarantine action while
@@ -411,8 +423,8 @@ func isManual(v domain.Verdict) bool {
 // not stored, and quarantine is not a configurable moderation action.
 //
 // Manual verdicts may use the existing evidence: the moderator saw the message.
-// Automatic edits must run process again so fresh evidence and its card precede
-// enforcement, with the same fail-closed evidence policy as a new incident.
+// Automatic promotions run process again with the same evidence and card
+// requirements as a new incident.
 func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, freshOut *bool) error {
 	claimed, ids, evidenceIDs, err := m.repo.ClaimManualOverride(id)
 	if err != nil {
@@ -440,8 +452,9 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 		inc.MessageIDs = ids
 	}
 	var out Outcome
+	var cardRecorded bool
 	if automatic {
-		out.Sanctioned, out.Err = m.process(ctx, id, inc)
+		out.Sanctioned, cardRecorded, out.Err = m.process(ctx, id, inc)
 	} else {
 		log.Printf("incident %d: manual override (%s) of an incident that applied no sanction", id, inc.Verdict.Reason)
 		out = m.Enforce(ctx, id, inc)
@@ -469,9 +482,17 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 		}
 		if sendErr := m.sendCard(ctx, id, msg); sendErr != nil {
 			log.Printf("incident %d: manual override card not sent: %v", id, sendErr)
+		} else {
+			cardRecorded = true
 		}
 	}
-	if ferr := m.repo.FinishManualOverride(id, inc.Verdict, out.Sanctioned); ferr != nil {
+	verdict := inc.Verdict
+	if !cardRecorded && !out.Sanctioned {
+		// The old card is still current. Release the claim without changing
+		// the audit votes that describe it.
+		verdict = domain.Verdict{}
+	}
+	if ferr := m.repo.FinishManualOverride(id, verdict, out.Sanctioned); ferr != nil {
 		// The claim stays taken, and with it the only guard against a
 		// second sanction; the cost is undo buttons that answer "already
 		// decided" until an operator looks.

@@ -135,10 +135,13 @@ rewrites the audit verdict to the moderator's and flips `dry_run` off
 (`FinishManualOverride`), and posts a new card. A row that did sanction, or one
 whose decision is claimed by the enforce button, is refused as already handled.
 
-Automatic promotion of a review-only incident requires an edited-message
-update and fresh evidence. A repeated delivery of the original message leaves
-the review in place. If enforcement of an edited message fails, the transaction
-that releases the claim still records the LLM votes from the updated card.
+Automatic promotion of a review-only incident follows the evidence policy
+for new incidents. An LLM verdict can promote a review on an edited-message
+update. Other detectors can also promote a review on redelivery, for example
+when the author has since been blocklisted. If sending or registering a
+replacement card fails before a sanction, the audit retains the current card's
+votes. Once the replacement is registered, its votes are saved even if the
+sanction fails.
 
 Copying can also fail without failing. `copyMessages` skips messages it cannot
 copy — a quiz poll, for instance, whose option texts the detectors do judge —

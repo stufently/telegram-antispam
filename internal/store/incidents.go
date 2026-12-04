@@ -212,7 +212,8 @@ WHERE id=? AND decision=''
 // scope, reason and signals replaced by the moderator's verdict (so the
 // digest counts a real mute rather than the observation or the dropped
 // probabilistic verdict it started as). When it did not land, the claim is
-// released and any new LLM votes are saved without changing the audit action.
+// released and any votes from the registered replacement card are saved.
+// Callers pass an empty verdict if the current card was not replaced.
 func (db *DB) FinishManualOverride(id int64, verdict domain.Verdict, sanctioned bool) error {
 	return db.Write(func(tx *sql.Tx) error {
 		if sanctioned {

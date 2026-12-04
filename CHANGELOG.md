@@ -26,10 +26,11 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 ### Fixed
 
 - `consensus` and `all` count votes returned after the deadline as failures.
-- A repeated delivery of the same message leaves its review card in place.
-  An edited message can still trigger enforcement with fresh evidence.
-- The audit keeps the LLM votes shown on the updated card when a sanction
-  attempt fails.
+- A new LLM verdict can promote a review card after a message edit. Other
+  detectors, including the blocklist, can still promote it on redelivery.
+- Audit votes stay with the current review card if sending or registering a
+  replacement fails before enforcement. The replacement's votes are recorded
+  once its card is registered, even if the sanction fails.
 
 ## [0.26.0] - 2026-11-23
 
