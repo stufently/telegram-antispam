@@ -27,11 +27,14 @@ func (db *DB) InsertPending(chatID int64, messageID int, userID, senderChatID in
 	err := db.Write(func(tx *sql.Tx) error {
 		// A later part of an album already recorded under its first id (an
 		// edited caption, a /spam on that part) is the same incident, not a
-		// new one with its own card and decision.
+		// new one with its own card and decision. An exact row wins: older
+		// versions keyed such a part as its own incident, which may hold
+		// the sanction a repeat must see.
 		err := tx.QueryRow(`
 SELECT id FROM incidents
-WHERE chat_id=? AND message_id!=? AND message_ids!=''
-  AND (','||message_ids||',') LIKE ?
+WHERE chat_id=?1 AND message_ids!='' AND message_id!=?2
+  AND (','||message_ids||',') LIKE ?3
+  AND NOT EXISTS (SELECT 1 FROM incidents e WHERE e.chat_id=?1 AND e.message_id=?2)
 ORDER BY id LIMIT 1`, chatID, messageID, fmt.Sprintf("%%,%d,%%", messageID)).Scan(&id)
 		if err == nil {
 			return nil
