@@ -534,14 +534,17 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 // A replacement without text drops the old tokens for the same reason.
 // Best-effort, like the capture for a new incident.
 func (m *Machine) replaceTokens(id int64, inc domain.Incident) {
-	var err error
 	if len(inc.Tokens) > 0 {
-		err = m.repo.SaveIncidentTokens(id, inc.Tokens)
-	} else {
-		err = m.repo.DeleteIncidentTokens(id)
+		err := m.repo.SaveIncidentTokens(id, inc.Tokens)
+		if err == nil {
+			return
+		}
+		log.Printf("incident %d: saving replacement tokens failed: %v", id, err)
 	}
-	if err != nil {
-		log.Printf("incident %d: replacing tokens failed: %v", id, err)
+	// No tokens for the new card: training nothing beats training the
+	// previous version's text.
+	if err := m.repo.DeleteIncidentTokens(id); err != nil {
+		log.Printf("incident %d: dropping previous tokens failed: %v", id, err)
 	}
 }
 

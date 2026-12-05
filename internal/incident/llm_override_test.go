@@ -87,13 +87,19 @@ func TestLLMVotesNotRecordedWhenCardFails(t *testing.T) {
 }
 
 func TestReplacementCardTakesEditTokens(t *testing.T) {
-	for _, name := range []string{"text", "no text", "copy failed"} {
+	for _, name := range []string{"text", "no text", "copy failed", "save failed"} {
 		t.Run(name, func(t *testing.T) {
 			db, port, machine := newOverrideRig(t)
 			review, edit := llmOverrideIncidents()
 			edit.Tokens = []string{"edited", "caption"}
-			if name == "no text" {
-				edit.Tokens = nil
+			want := edit.Tokens
+			switch name {
+			case "no text":
+				edit.Tokens, want = nil, nil
+			case "save failed":
+				// The new card must not inherit the previous version's text.
+				machine = New(port, tokenSaveFailure{DB: db, after: 1}, 999)
+				want = nil
 			}
 			port.SendAdminID = 10
 			if err := machine.Handle(t.Context(), review); err != nil {
@@ -115,11 +121,28 @@ func TestReplacementCardTakesEditTokens(t *testing.T) {
 			}
 			requireTailCard(t, db, id, 20)
 			tokens, ok, err := db.GetIncidentTokens(id)
-			if err != nil || ok != (edit.Tokens != nil) || !slices.Equal(tokens, edit.Tokens) {
-				t.Fatalf("new card tokens = %v ok=%v err=%v, want %v", tokens, ok, err, edit.Tokens)
+			if err != nil || ok != (want != nil) || !slices.Equal(tokens, want) {
+				t.Fatalf("new card tokens = %v ok=%v err=%v, want %v", tokens, ok, err, want)
 			}
 		})
 	}
+}
+
+// tokenSaveFailure lets the first `after` token saves through, then fails.
+type tokenSaveFailure struct {
+	*store.DB
+	after int
+}
+
+func (r tokenSaveFailure) SaveIncidentTokens(id int64, tokens []string) error {
+	var n int
+	if err := r.DB.Read().QueryRow("SELECT COUNT(*) FROM incident_cards WHERE incident_id=?", id).Scan(&n); err != nil {
+		return err
+	}
+	if n >= r.after {
+		return errors.New("tokens write failed")
+	}
+	return r.DB.SaveIncidentTokens(id, tokens)
 }
 
 // A split LLM vote on an edited message must reach the moderator: the open
