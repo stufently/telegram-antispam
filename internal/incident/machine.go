@@ -38,6 +38,7 @@ type Repo interface {
 	MarkSanctionRefused(id int64) error
 	AddEvidence(id int64, adminChatID int64, adminMessageIDs []int) error
 	SaveIncidentTokens(id int64, tokens []string) error
+	DeleteIncidentTokens(id int64) error
 	// SaveIncidentMessageIDs records every source message of the incident,
 	// so a sanction applied later from the admin chat removes the whole
 	// album rather than the one part the row is keyed on.
@@ -142,19 +143,28 @@ func (m *Machine) handle(ctx context.Context, inc domain.Incident, freshOut *boo
 			inc.Verdict.Action != domain.ActionQuarantine && (inc.Edited || !isLLMVerdict(inc.Verdict)) {
 			return m.override(ctx, id, inc, freshOut)
 		}
+		// An edit that the LLM sends to review again replaces the open review
+		// card: its copies show the message as it was before the edit, so the
+		// moderator would judge text (a photo's new caption) nobody showed
+		// them. Nothing is enforced; override still requires a review row.
+		if inc.Edited && inc.Verdict.ReviewOnly && inc.Verdict.Reason == llm.SignalLLMReview {
+			return m.override(ctx, id, inc, freshOut)
+		}
 		// reprocess guard: this incident was already recorded, so evidence
 		// was already copied and any action already taken. Skip entirely.
 		return nil
 	}
 
-	_, _, err = m.process(ctx, id, inc)
+	_, _, err = m.process(ctx, id, inc, false)
 	return err
 }
 
 // process runs the evidence-first path for both a new incident and a claimed
 // review being promoted. It reports card registration and enforcement
 // separately so a later failure can still be reconciled with the audit.
-func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (sanctioned, cardRecorded bool, err error) {
+// replacing marks a promotion of an existing incident: its current card keeps
+// its tokens until the replacement card is registered (see replaceTokens).
+func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident, replacing bool) (sanctioned, cardRecorded bool, err error) {
 	// pending/evidenced are reserved for work that may still sanction, or may
 	// have: a finished attempt that provably applied nothing is recorded as
 	// not_acted at the point it stops, so it cannot strand a captcha mute.
@@ -173,7 +183,7 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 	// what an admin's later Confirm-spam / False-positive press trains on,
 	// and after the originals are deleted there is no way to recover them.
 	// Best-effort — a failure here must not block moderation.
-	if len(inc.Tokens) > 0 {
+	if !replacing && len(inc.Tokens) > 0 {
 		if err := m.repo.SaveIncidentTokens(id, inc.Tokens); err != nil {
 			log.Printf("save incident %d tokens: %v", id, err)
 		}
@@ -257,6 +267,9 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 		}
 		sendErr := m.sendCard(ctx, id, msg)
 		cardRecorded = sendErr == nil
+		if cardRecorded && replacing {
+			m.replaceTokens(id, inc)
+		}
 		if !acting {
 			if sendErr != nil {
 				err := fmt.Errorf("evidence copy failed (%v), admins not notified either: %w", copyErr, sendErr)
@@ -321,6 +334,9 @@ func (m *Machine) process(ctx context.Context, id int64, inc domain.Incident) (s
 			return sanctioned, cardRecorded, err
 		}
 		cardRecorded = true
+		if replacing {
+			m.replaceTokens(id, inc)
+		}
 		if err := m.repo.AddEvidence(id, m.adminChatID, adminIDs); err != nil {
 			m.setState(id, domain.StateNotActed)
 			err = fmt.Errorf("save evidence: %w", err)
@@ -454,7 +470,7 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 	var out Outcome
 	var cardRecorded bool
 	if automatic {
-		out.Sanctioned, cardRecorded, out.Err = m.process(ctx, id, inc)
+		out.Sanctioned, cardRecorded, out.Err = m.process(ctx, id, inc, true)
 	} else {
 		log.Printf("incident %d: manual override (%s) of an incident that applied no sanction", id, inc.Verdict.Reason)
 		out = m.Enforce(ctx, id, inc)
@@ -509,6 +525,24 @@ func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, f
 		_, _ = m.port.SendEphemeral(ctx, inc.ChatID, inc.Sender.UserID, m.EphemeralText)
 	}
 	return nil
+}
+
+// replaceTokens gives a just-registered replacement card the tokens of the
+// message it shows. Until then the previous card is current and its buttons
+// train on the previous tokens; writing the edit's tokens earlier would let a
+// failed replacement teach the old card's verdict on text it never showed.
+// A replacement without text drops the old tokens for the same reason.
+// Best-effort, like the capture for a new incident.
+func (m *Machine) replaceTokens(id int64, inc domain.Incident) {
+	var err error
+	if len(inc.Tokens) > 0 {
+		err = m.repo.SaveIncidentTokens(id, inc.Tokens)
+	} else {
+		err = m.repo.DeleteIncidentTokens(id)
+	}
+	if err != nil {
+		log.Printf("incident %d: replacing tokens failed: %v", id, err)
+	}
 }
 
 // sendCard persists the card identity before enforcement or claim release.

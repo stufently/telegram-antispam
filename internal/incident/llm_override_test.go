@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stufently/telegram-antispam/internal/admin"
@@ -39,12 +40,13 @@ func TestRedeliveryEscalatesNonLLMReviewCard(t *testing.T) {
 }
 
 func TestLLMVotesNotRecordedWhenCardFails(t *testing.T) {
-	for _, step := range []string{"send", "registration"} {
+	for _, step := range []string{"send", "registration", "copy and send"} {
 		t.Run(step, func(t *testing.T) {
 			db, fakePort, _ := newOverrideRig(t)
 			port := &editEvidencePort{Fake: fakePort}
 			machine := New(port, db, 999)
 			review, edit := llmOverrideIncidents()
+			edit.Tokens = []string{"edited", "caption"}
 			port.SendAdminID = 10
 			if err := machine.Handle(t.Context(), review); err != nil {
 				t.Fatal(err)
@@ -59,6 +61,11 @@ func TestLLMVotesNotRecordedWhenCardFails(t *testing.T) {
 				port.SendAdminErr = cardErr
 			case "registration":
 				machine = New(port, &tailFailRecording{DB: db, fail: cardErr}, 999)
+			case "copy and send":
+				// The evidence-failed branch sends its own card; when that
+				// fails too, the old card stays current with its votes.
+				port.CopyErr = errors.New("no access")
+				port.SendAdminErr = cardErr
 			}
 			if err := machine.Handle(t.Context(), edit); !errors.Is(err, cardErr) {
 				t.Fatalf("promotion error = %v, want %v", err, cardErr)
@@ -70,7 +77,107 @@ func TestLLMVotesNotRecordedWhenCardFails(t *testing.T) {
 			if after := readAudit(t, db, id); after != before {
 				t.Fatalf("failed card changed audit or kept claim: before=%+v after=%+v", before, after)
 			}
+			// The old card is still current, so its buttons must train on
+			// the text it showed, not on the edit.
+			if tokens, ok, err := db.GetIncidentTokens(id); err != nil || !ok || !slices.Equal(tokens, review.Tokens) {
+				t.Fatalf("old card tokens = %v ok=%v err=%v, want %v", tokens, ok, err, review.Tokens)
+			}
 		})
+	}
+}
+
+func TestReplacementCardTakesEditTokens(t *testing.T) {
+	for _, name := range []string{"text", "no text", "copy failed"} {
+		t.Run(name, func(t *testing.T) {
+			db, port, machine := newOverrideRig(t)
+			review, edit := llmOverrideIncidents()
+			edit.Tokens = []string{"edited", "caption"}
+			if name == "no text" {
+				edit.Tokens = nil
+			}
+			port.SendAdminID = 10
+			if err := machine.Handle(t.Context(), review); err != nil {
+				t.Fatal(err)
+			}
+			id := onlyIncidentID(t, db)
+			port.SendAdminID = 20
+			if name == "copy failed" {
+				// The evidence-failed card is registered and becomes current.
+				port.CopyErr = errors.New("no access")
+			}
+			err := machine.Handle(t.Context(), edit)
+			if name == "copy failed" {
+				if err == nil || count(port.Calls(), "RestrictMember") != 0 {
+					t.Fatalf("a failed copy must fail closed: err=%v calls=%v", err, port.Calls())
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			requireTailCard(t, db, id, 20)
+			tokens, ok, err := db.GetIncidentTokens(id)
+			if err != nil || ok != (edit.Tokens != nil) || !slices.Equal(tokens, edit.Tokens) {
+				t.Fatalf("new card tokens = %v ok=%v err=%v, want %v", tokens, ok, err, edit.Tokens)
+			}
+		})
+	}
+}
+
+// A split LLM vote on an edited message must reach the moderator: the open
+// review card's copies show the message before the edit.
+func TestEditedLLMReviewReplacesReviewCard(t *testing.T) {
+	db, fakePort, _ := newOverrideRig(t)
+	port := &editEvidencePort{Fake: fakePort}
+	machine := New(port, db, 999)
+	machine.SetButtons(admin.Buttons)
+	review := autoIncident(true)
+	review.Verdict = captionlessReview()
+	port.SendAdminID = 10
+	if err := machine.Handle(t.Context(), review); err != nil {
+		t.Fatal(err)
+	}
+	id := onlyIncidentID(t, db)
+	oldEvidence := slices.Clone(port.LastAdmin.CopyMessageIDs)
+
+	edit, _ := llmOverrideIncidents()
+	edit.Edited = true
+	edit.Tokens = []string{"edited", "caption"}
+	if edit.Verdict.Reason != llm.SignalLLMReview || !edit.Verdict.ReviewOnly || !edit.DryRun {
+		t.Fatalf("precondition: want a dry-run llm_review verdict, got %+v", edit)
+	}
+
+	// Without an edit the content is unchanged: a redelivery stays silent.
+	redelivery := edit
+	redelivery.Edited = false
+	calls := port.Calls()
+	if fresh, err := machine.HandleReport(t.Context(), redelivery); err != nil || fresh || !slices.Equal(port.Calls(), calls) {
+		t.Fatalf("unedited redelivery acted: fresh=%v err=%v calls=%v", fresh, err, port.Calls()[len(calls):])
+	}
+
+	port.SendAdminID = 20
+	fresh, err := machine.HandleReport(t.Context(), edit)
+	if err != nil || !fresh {
+		t.Fatalf("edited llm_review was dropped: fresh=%v err=%v", fresh, err)
+	}
+	if got := port.Calls()[len(calls):]; !slices.Equal(got, []string{"CopyMessages", "ChatTitle", "SendAdmin"}) {
+		t.Fatalf("want fresh evidence and a card, nothing destructive: %v", got)
+	}
+	if slices.Equal(port.LastAdmin.CopyMessageIDs, oldEvidence) || !strings.Contains(port.LastAdmin.Text, "review only") {
+		t.Fatalf("new card must show new evidence as a review: %+v", port.LastAdmin)
+	}
+	if len(port.LastAdmin.Buttons) != 3 {
+		t.Fatalf("review card lost its Enforce button: %+v", port.LastAdmin.Buttons)
+	}
+	requireTailCard(t, db, id, 20)
+	row, err := db.GetIncident(id)
+	if err != nil || !row.DryRun || row.Sanctioned() {
+		t.Fatalf("refresh must not enforce: %+v %v", row, err)
+	}
+	audit := readAudit(t, db, id)
+	if audit.decision != "" || audit.action != "quarantine" || !strings.Contains(audit.signals, `"Name":"llm_votes"`) {
+		t.Fatalf("want released claim and the edit's votes: %+v", audit)
+	}
+	if tokens, ok, err := db.GetIncidentTokens(id); err != nil || !ok || !slices.Equal(tokens, edit.Tokens) {
+		t.Fatalf("new card tokens = %v ok=%v err=%v", tokens, ok, err)
 	}
 }
 

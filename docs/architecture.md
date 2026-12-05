@@ -496,7 +496,9 @@ what `main` wires today:
   (`UnrestrictMember`, not a permissive `RestrictMember`), `Delete evidence`
   deletes the copied messages, and `Confirm spam` / `False positive` /
   `Enforce` train Bayes. Training relabels an existing opposite sample (also for CLI `decide`), and reads the tokens captured at detection time
-  and stored with the incident, so the callback payload carries no evidence
+  and stored with the incident (a promoted incident's replacement card takes
+  the edit's tokens once it is registered; `Enforce` keeps them for a later
+  `False positive`), so the callback payload carries no evidence
   text and does not need to; `Lift (no learn)` drops those tokens instead of
   feeding them. Each incident admits one decision, so a press on an old card
   answers "already decided" rather than issuing a fresh unban that might lift a

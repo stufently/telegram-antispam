@@ -54,6 +54,10 @@ func (r *stubRepo) SaveIncidentTokens(_ int64, tokens []string) error {
 	r.tokens = tokens
 	return r.tokensErr
 }
+func (r *stubRepo) DeleteIncidentTokens(int64) error {
+	r.tokens = nil
+	return nil
+}
 
 // The stub never has an earlier incident to take over; the override is
 // exercised against the real store in override_test.go.
