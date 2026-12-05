@@ -8,6 +8,18 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Fixed
+
+- **False positive** after **Enforce** relabels the spam sample Enforce
+  trained as ham. Enforce used to drop the incident's tokens, so the spam
+  stayed learned and the false positive trained nothing.
+- An edited message that the LLM sends to review again replaces the open
+  review card with fresh evidence and the new votes. The edit used to be
+  dropped as a duplicate, so the moderator never saw a photo's new caption.
+- A promoted or replaced card stores the edit's tokens only after it is
+  registered. A failed replacement used to leave the edit's tokens on the old
+  card, whose **False positive** then trained ham on text it never showed.
+
 ### Changed
 
 - `AGENTS.md` is cut to short rules; full invariant wording and rationale

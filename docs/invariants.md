@@ -86,6 +86,9 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
   incident, and a periodic prune bounds unreviewed ones. Do not widen this to
   raw text, links, or media ids. A FAILED training attempt deliberately keeps
   the row so a retry can still learn; the prune is what bounds that case.
+  `Enforce` keeps the row too: it hands its claim back, and a later `False
+  positive` needs the tokens to relabel the spam it trained. A promotion
+  writes the edit's tokens only after its replacement card is registered.
 - The stored `chats` row records where a chat STARTED; `chats.enforce` /
   `chats.force_dry_run` in config decide where it runs NOW, resolved after the
   fail-closed database read (`ChatsPolicy.DryRunFor`). `force_dry_run` wins every

@@ -12,6 +12,7 @@ import (
 	"github.com/stufently/telegram-antispam/internal/store"
 	"github.com/stufently/telegram-antispam/internal/telegram"
 	"github.com/stufently/telegram-antispam/internal/telegram/fake"
+	"github.com/stufently/telegram-antispam/internal/train"
 )
 
 // reportedIncident inserts an incident that was raised but never acted on —
@@ -459,4 +460,56 @@ func TestUndoUnknownFailureReleasesClaim(t *testing.T) {
 	if n := strings.Count(strings.Join(f.Calls(), " "), "UnrestrictMember"); n != 2 {
 		t.Fatalf("UnrestrictMember called %d times, want a retry", n)
 	}
+}
+
+// Enforce trains spam but hands its claim back, so the card can still be
+// overturned. The False positive that follows must relabel that sample as
+// ham; with the tokens dropped by Enforce it trained nothing and the spam
+// counts stayed.
+func TestFalsePositiveAfterEnforceRelabelsSpam(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	tokens := []string{"casino", "bonus"}
+	incidentID := reportedIncident(t, db, tokens)
+
+	f := fake.New()
+	h := NewHandler(f, db, map[int64]bool{7: true})
+	h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+		if err := db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute); err != nil {
+			return false, false, err
+		}
+		return true, true, nil
+	})
+	h.SetTrainer(func(_ int64, label string, tokens []string) error {
+		from := map[string]string{"spam": "ham", "ham": "spam"}[label]
+		_, _, err := train.RelabelTokens(db, "global", from, label, "user", tokens)
+		return err
+	})
+
+	key := strconv.FormatInt(incidentID, 10)
+	if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if spam, ham := bayesDocs(t, db); spam != 1 || ham != 0 {
+		t.Fatalf("after Enforce: spam docs=%d ham docs=%d, want 1/0", spam, ham)
+	}
+	if err := h.Handle(context.Background(), Callback{ID: "c2", Data: encode(ActFalsePositive, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if spam, ham := bayesDocs(t, db); spam != 0 || ham != 1 {
+		t.Fatalf("after False positive: spam docs=%d ham docs=%d, want 0/1", spam, ham)
+	}
+	if _, ok, err := db.GetIncidentTokens(incidentID); err != nil || ok {
+		t.Fatalf("reviewed incident kept its tokens: ok=%v err=%v", ok, err)
+	}
+}
+
+func bayesDocs(t *testing.T, db *store.DB) (spam, ham int) {
+	t.Helper()
+	for label, out := range map[string]*int{"spam": &spam, "ham": &ham} {
+		if err := db.Read().QueryRow("SELECT COALESCE(SUM(docs),0) FROM bayes_totals WHERE scope='global' AND label=?", label).Scan(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return spam, ham
 }

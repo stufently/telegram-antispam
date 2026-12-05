@@ -409,8 +409,11 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 		if _, err := h.db.InsertSample(decisionScope, string(act), "user", key); err != nil {
 			return "", err
 		}
-		trained := h.train(inc, "spam")
-		return joinReply(enforceReply(sanctioned, deleted), "", trained), nil
+		// Enforce hands its claim back, so the card can still be overturned.
+		// Keep the tokens: a later False positive needs them to relabel this
+		// spam sample as ham instead of leaving it learned.
+		phrase, _, _ := learnIncident(h.db, inc, "spam", h.trainer, true)
+		return joinReply(enforceReply(sanctioned, deleted), "", phrase), nil
 
 	case ActDeleteEvidence:
 		n, err := h.deleteEvidence(ctx, inc.ID, card)
@@ -577,6 +580,12 @@ func (h *Handler) train(inc store.IncidentRow, label string) string {
 // that reports success while the corpus learned nothing is a lie a script
 // would believe.
 func trainIncident(db *store.DB, inc store.IncidentRow, label string, trainer func(chatID int64, label string, tokens []string) error) (string, bool, error) {
+	return learnIncident(db, inc, label, trainer, false)
+}
+
+// learnIncident is trainIncident with a choice to keep the tokens after a
+// successful train, for a decision that does not end the review.
+func learnIncident(db *store.DB, inc store.IncidentRow, label string, trainer func(chatID int64, label string, tokens []string) error, keep bool) (string, bool, error) {
 	if trainer == nil {
 		return "", false, nil
 	}
@@ -591,6 +600,9 @@ func trainIncident(db *store.DB, inc store.IncidentRow, label string, trainer fu
 		// The tokens are deliberately KEPT: a failed attempt must stay
 		// retryable, and dropping them would make the loss permanent.
 		return "not trained", false, fmt.Errorf("train: %w", err)
+	}
+	if keep {
+		return "trained " + label, true, nil
 	}
 	// Errors are ignored: the periodic prune is the backstop, and failing a
 	// decision over bookkeeping would be worse than a stale row.
