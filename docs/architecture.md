@@ -4,6 +4,26 @@ This document describes the runtime that is wired today. Code and tests remain
 the source of truth; the milestone documents under `docs/superpowers` preserve
 design history and may describe intermediate states.
 
+## Package map
+
+The entry point and dependency wiring live in `cmd/tg-antispam`; business
+packages are under `internal`:
+
+| Path | Responsibility |
+|---|---|
+| `internal/domain` | Dependency-free shared types and enums |
+| `internal/telegram` | Telegram adapter, narrow `Port`, live/fake ports, albums, per-chat sequencing |
+| `internal/detect` | Normalization and the detection cascade |
+| `internal/incident` | Evidence-first moderation state machine |
+| `internal/admin` | RBAC-gated admin callback handling |
+| `internal/store` | SQLite schema, migrations, serialized writes, repositories |
+| `internal/queue` | Outbound priority queue, rate limits, Telegram 429 retry |
+| `internal/blocklist` | Fail-open CAS/LOLS snapshots and refresh loop |
+| `internal/llm` | Optional fail-open borderline adjudication |
+| `internal/watch` | Member identity and reaction watchers |
+| `internal/ops`, `internal/selfcheck` | Health, metrics, digest, and rights checks |
+| `internal/train` | Idempotent offline Bayes sample import |
+
 ## Runtime path
 
 ```mermaid

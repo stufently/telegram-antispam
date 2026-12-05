@@ -8,6 +8,12 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Changed
+
+- `AGENTS.md` is cut to short rules; full invariant wording and rationale
+  moved to `docs/invariants.md`, operational details to `OPERATIONS.md`, the
+  package map to `docs/architecture.md`.
+
 ## [0.27.0] - 2026-12-04
 
 ### Added
