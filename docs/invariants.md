@@ -8,8 +8,10 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
 ## Non-negotiable invariants
 
 - Message identity is `(chat_id, message_id)`, never a text hash. Incident
-  dedup uses the first message ID; media-group message IDs must be sorted
-  before `copyMessages`.
+  dedup uses the first message ID; a later part of a recorded album (its id in
+  `incidents.message_ids`) is that album's incident, not a new one, so an
+  edited caption or a `/spam` on it reaches the existing card. Media-group
+  message IDs must be sorted before `copyMessages`.
 - The incident row and audit verdict are inserted atomically. The audit row
   records a verdict, not an outcome — it predates the dry-run gate and the
   action itself — so readers must join the incident's `dry_run` and `state`

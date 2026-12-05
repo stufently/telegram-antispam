@@ -64,6 +64,9 @@ func (r *stubRepo) DeleteIncidentTokens(int64) error {
 func (r *stubRepo) ClaimManualOverride(int64) (bool, []int, []int, error) {
 	return false, nil, nil, nil
 }
+func (r *stubRepo) ClaimReviewRefresh(int64) (bool, []int, []int, error) {
+	return false, nil, nil, nil
+}
 func (r *stubRepo) FinishManualOverride(int64, domain.Verdict, bool) error {
 	return nil
 }

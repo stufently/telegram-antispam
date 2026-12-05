@@ -82,7 +82,8 @@ func decisionClass(decision string) string {
 		return "spam"
 	case "fp", "lift":
 		return "ham"
-	case "":
+	case "", store.ReviewRefreshClaim:
+		// A review card being replaced carries no decision yet.
 		return "undecided"
 	default:
 		return "other"

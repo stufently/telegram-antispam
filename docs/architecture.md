@@ -500,7 +500,10 @@ what `main` wires today:
   the edit's tokens once it is registered; `Enforce` keeps them for a later
   `False positive`), so the callback payload carries no evidence
   text and does not need to; `Lift (no learn)` drops those tokens instead of
-  feeding them. Each incident admits one decision, so a press on an old card
+  feeding them, and withdraws (`store.ForgetSample`) the spam an earlier
+  `Enforce` on the same card trained. A review card replaced after an edit is
+  claimed as `rev` (`store.ReviewRefreshClaim`), not `enf`, so the captcha does
+  not read the replacement as a sanction in flight. Each incident admits one decision, so a press on an old card
   answers "already decided" rather than issuing a fresh unban that might lift a
   later, unrelated sanction. The one thing no button can do is restore deleted
   messages — Telegram offers no such call — and the toast says so.

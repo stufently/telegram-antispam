@@ -305,3 +305,80 @@ func llmOverrideIncidents() (review, edit domain.Incident) {
 	edit.Verdict, _ = out.Verdict(domain.ActionDeleteMute)
 	return review, edit
 }
+
+// While a review card is replaced the incident holds the refresh claim: the
+// captcha must not mistake it for a sanction in flight, and a press on the
+// new, not yet registered card must not strip its buttons.
+func TestReviewRefreshHoldsNonSanctionClaim(t *testing.T) {
+	db, fakePort, _ := newOverrideRig(t)
+	port := &tailPort{Port: fakePort}
+	machine := New(port, db, 999)
+	machine.SetButtons(admin.Buttons)
+	review := autoIncident(true)
+	review.Verdict = captionlessReview()
+	fakePort.SendAdminID = 10
+	if err := machine.Handle(t.Context(), review); err != nil {
+		t.Fatal(err)
+	}
+	id := onlyIncidentID(t, db)
+	edit, _ := llmOverrideIncidents()
+	edit.Edited = true
+	h := admin.NewHandler(port, db, map[int64]bool{7: true})
+	var decision string
+	var sanction bool
+	port.duringSend = func() {
+		if err := db.Read().QueryRow("SELECT decision FROM incidents WHERE id=?", id).Scan(&decision); err != nil {
+			t.Error(err)
+		}
+		var err error
+		if sanction, err = db.SanctionSince(ovChat, ovUser, 0); err != nil {
+			t.Error(err)
+		}
+		pressTailCard(t, h, id, 20, "fp")
+	}
+	fakePort.SendAdminID = 20
+	if err := machine.Handle(t.Context(), edit); err != nil {
+		t.Fatal(err)
+	}
+	if decision != store.ReviewRefreshClaim || sanction {
+		t.Fatalf("during refresh: decision=%q sanction=%v, want %q and no sanction", decision, sanction, store.ReviewRefreshClaim)
+	}
+	if !strings.HasPrefix(port.reply, "already decided") || len(port.markups) != 0 {
+		t.Fatalf("press during refresh: reply=%q markups=%+v", port.reply, port.markups)
+	}
+	requireTailCard(t, db, id, 20)
+	if audit := readAudit(t, db, id); audit.decision != "" {
+		t.Fatalf("refresh claim not released: %+v", audit)
+	}
+}
+
+// An edited caption on a later album part replaces the album's review card
+// with a copy of the whole album, instead of raising a second incident.
+func TestEditedAlbumPartReplacesAlbumCard(t *testing.T) {
+	db, fakePort, _ := newOverrideRig(t)
+	port := &editEvidencePort{Fake: fakePort}
+	machine := New(port, db, 999)
+	review := autoIncident(true)
+	review.MessageIDs = []int{ovMsg, ovMsg + 1}
+	review.Verdict = captionlessReview()
+	port.SendAdminID = 10
+	if err := machine.Handle(t.Context(), review); err != nil {
+		t.Fatal(err)
+	}
+	id := onlyIncidentID(t, db)
+	edit, _ := llmOverrideIncidents()
+	edit.Edited = true
+	edit.MessageIDs = []int{ovMsg + 1}
+	port.SendAdminID = 20
+	fresh, err := machine.HandleReport(t.Context(), edit)
+	if err != nil || !fresh {
+		t.Fatalf("album part edit: fresh=%v err=%v", fresh, err)
+	}
+	if got := onlyIncidentID(t, db); got != id {
+		t.Fatalf("album part raised incident %d, want %d", got, id)
+	}
+	requireTailCard(t, db, id, 20)
+	if !slices.Equal(port.copiedIn, []int{ovMsg, ovMsg + 1}) {
+		t.Fatalf("new card must copy the whole album, copied %v", port.copiedIn)
+	}
+}

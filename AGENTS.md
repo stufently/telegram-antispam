@@ -44,7 +44,8 @@ golangci-lint; dependency changes require `go.mod` and `go.sum` to stay tidy.
 Moderation and evidence:
 
 - Message identity is `(chat_id, message_id)`, never a text hash. Incident
-  dedup uses the first message ID; sort media-group IDs before `copyMessages`.
+  dedup uses the first message ID (a later album part maps to the album's
+  incident via `message_ids`); sort media-group IDs before `copyMessages`.
 - Incident row and audit verdict are inserted atomically; the audit row is a
   verdict, not an outcome (join `dry_run` and `state`). Evidence is copied
   before a destructive action, originals are deleted last; dry-run copies but
