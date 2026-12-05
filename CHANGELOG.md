@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-05
+
 ### Fixed
 
 - **False positive** after **Enforce** relabels the spam sample Enforce
