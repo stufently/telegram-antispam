@@ -73,6 +73,17 @@ func TestInsertPendingFindsAlbumPart(t *testing.T) {
 			t.Fatalf("%+v matched the album: id=%d fresh=%v err=%v", other, got, fresh, err)
 		}
 	}
+	// A part keyed as its own incident by an older version keeps that row.
+	legacy, fresh, err := db.InsertPending(-100, 58, 7, 0, false, v)
+	if err != nil || !fresh {
+		t.Fatal(fresh, err)
+	}
+	if err := db.SaveIncidentMessageIDs(id, []int{55, 56, 57, 58}); err != nil {
+		t.Fatal(err)
+	}
+	if got, fresh, err := db.InsertPending(-100, 58, 7, 0, false, v); err != nil || fresh || got != legacy {
+		t.Fatalf("exact row lost to album: id=%d fresh=%v err=%v, want %d", got, fresh, err, legacy)
+	}
 	var audits int
 	if err := db.Read().QueryRow("SELECT COUNT(*) FROM audit WHERE incident_id=?", id).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("album audit rows=%d err=%v", audits, err)
