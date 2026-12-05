@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-05
+
 ### Fixed
 
 - Replacing a review card after an edit no longer holds the moderator
