@@ -12,6 +12,7 @@ import (
 	"github.com/stufently/telegram-antispam/internal/ops"
 	"github.com/stufently/telegram-antispam/internal/store"
 	"github.com/stufently/telegram-antispam/internal/telegram"
+	"github.com/stufently/telegram-antispam/internal/train"
 )
 
 func newAdminHandler(port telegram.Port, db *store.DB, cfg *config.Config, cfgStore *config.Store, machine *incident.Machine, bayesScopeFor func(int64) string) *admin.Handler {
@@ -22,6 +23,10 @@ func newAdminHandler(port telegram.Port, db *store.DB, cfg *config.Config, cfgSt
 	// against, so a confirm/false-positive press in the crypto chat does not
 	// teach the hookah chats that "куплю usdt" is fine.
 	adminHandler.SetTrainer(feedbackTrainer(db, bayesScopeFor, "user"))
+	adminHandler.SetUntrainer(func(chatID int64, label string, tokens []string) error {
+		_, err := train.ForgetTokens(db, bayesScopeFor(chatID), label, tokens)
+		return err
+	})
 	// The "Spam: delete + mute" button on a card where nothing was done yet
 	// (a review verdict, or a chat still observing). It reuses the incident
 	// machine's own enforcement so the ordering — sanction, then delete, then

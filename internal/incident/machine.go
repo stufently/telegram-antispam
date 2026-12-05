@@ -47,6 +47,9 @@ type Repo interface {
 	// /ban act on an incident that already exists but never applied a
 	// sanction. The claim is the atomic eligibility check; see store.
 	ClaimManualOverride(id int64) (claimed bool, messageIDs, evidenceIDs []int, err error)
+	// ClaimReviewRefresh is the claim for replacing a review card, which
+	// never sanctions (see store.ReviewRefreshClaim).
+	ClaimReviewRefresh(id int64) (claimed bool, messageIDs, evidenceIDs []int, err error)
 	FinishManualOverride(id int64, verdict domain.Verdict, sanctioned bool) error
 }
 
@@ -442,7 +445,13 @@ func isLLMVerdict(v domain.Verdict) bool {
 // Automatic promotions run process again with the same evidence and card
 // requirements as a new incident.
 func (m *Machine) override(ctx context.Context, id int64, inc domain.Incident, freshOut *bool) error {
-	claimed, ids, evidenceIDs, err := m.repo.ClaimManualOverride(id)
+	claim := m.repo.ClaimManualOverride
+	if !isManual(inc.Verdict) && inc.Verdict.ReviewOnly {
+		// A review verdict only replaces the card (handle sends no other
+		// review here), and process never enforces one.
+		claim = m.repo.ClaimReviewRefresh
+	}
+	claimed, ids, evidenceIDs, err := claim(id)
 	if err != nil {
 		return fmt.Errorf("claim manual override: %w", err)
 	}

@@ -3,6 +3,8 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
@@ -10,7 +12,9 @@ import (
 
 // InsertPending inserts a pending incident and its audit verdict atomically,
 // keyed by (chat_id, message_id). On a duplicate it returns the existing id
-// and fresh=false without adding a second audit row.
+// and fresh=false without adding a second audit row. A message recorded as a
+// later part of an album incident (incidents.message_ids) is a duplicate of
+// that incident.
 //
 // The audit row is written here, at the pending stage — before the incident
 // machine checks the dry-run gate and before any action is actually applied.
@@ -21,6 +25,20 @@ func (db *DB) InsertPending(chatID int64, messageID int, userID, senderChatID in
 	var id int64
 	var fresh bool
 	err := db.Write(func(tx *sql.Tx) error {
+		// A later part of an album already recorded under its first id (an
+		// edited caption, a /spam on that part) is the same incident, not a
+		// new one with its own card and decision.
+		err := tx.QueryRow(`
+SELECT id FROM incidents
+WHERE chat_id=? AND message_id!=? AND message_ids!=''
+  AND (','||message_ids||',') LIKE ?
+ORDER BY id LIMIT 1`, chatID, messageID, fmt.Sprintf("%%,%d,%%", messageID)).Scan(&id)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		res, err := tx.Exec(`
 INSERT OR IGNORE INTO incidents(chat_id, message_id, user_id, sender_chat_id, state, dry_run)
 VALUES(?,?,?,?,?,?)`,
@@ -122,6 +140,11 @@ func (db *DB) GetIncidentChat(id int64) (int64, error) {
 // sanctioning a second time.
 const ManualOverrideClaim = "enf"
 
+// ReviewRefreshClaim is held instead of ManualOverrideClaim while an edited
+// message's review card is replaced. Such a replacement never sanctions, so
+// the captcha must not read the claim as a sanction in flight.
+const ReviewRefreshClaim = "rev"
+
 // ClaimManualOverride atomically takes over an existing incident for a
 // moderator's manual verdict, if — and only if — that incident never applied
 // a sanction. It reports whether the claim was taken and, when it was, every
@@ -149,6 +172,16 @@ const ManualOverrideClaim = "enf"
 // as is one that already carries a moderator decision: a second sanction on
 // top of the first would re-mute someone an admin may since have unmuted.
 func (db *DB) ClaimManualOverride(id int64) (claimed bool, messageIDs, evidenceIDs []int, err error) {
+	return db.claimOverride(id, ManualOverrideClaim)
+}
+
+// ClaimReviewRefresh takes the same claim as ClaimManualOverride under
+// ReviewRefreshClaim, for a replacement that cannot sanction.
+func (db *DB) ClaimReviewRefresh(id int64) (claimed bool, messageIDs, evidenceIDs []int, err error) {
+	return db.claimOverride(id, ReviewRefreshClaim)
+}
+
+func (db *DB) claimOverride(id int64, claim string) (claimed bool, messageIDs, evidenceIDs []int, err error) {
 	err = db.Write(func(tx *sql.Tx) error {
 		res, execErr := tx.Exec(`
 UPDATE incidents SET decision=?
@@ -157,7 +190,7 @@ WHERE id=? AND decision=''
        OR state IN (?,?,?,?,?)
        OR NOT EXISTS (SELECT 1 FROM audit a WHERE a.incident_id=incidents.id
                       AND a.action IN (?,?,?,?)))`,
-			ManualOverrideClaim, id,
+			claim, id,
 			string(domain.StatePending), string(domain.StateEvidenced), string(domain.StateEvidenceFailed), string(domain.StateNotActed), string(domain.StateSanctionUnknown),
 			string(domain.ActionBan), string(domain.ActionMute), string(domain.ActionDeleteMute), string(domain.ActionDeleteOnly),
 		)
@@ -200,7 +233,8 @@ WHERE id=? AND decision=''
 	return claimed, messageIDs, evidenceIDs, nil
 }
 
-// FinishManualOverride closes a claim taken by ClaimManualOverride.
+// FinishManualOverride closes a claim taken by ClaimManualOverride or
+// ClaimReviewRefresh.
 //
 // When the sanction landed, the incident is rewritten to say what actually
 // happened, in one transaction with the release: state at least acted (the
@@ -245,7 +279,7 @@ WHERE id=?`,
 				}
 			}
 		}
-		_, err := tx.Exec("UPDATE incidents SET decision='' WHERE id=? AND decision=?", id, ManualOverrideClaim)
+		_, err := tx.Exec("UPDATE incidents SET decision='' WHERE id=? AND decision IN (?,?)", id, ManualOverrideClaim, ReviewRefreshClaim)
 		return err
 	})
 }

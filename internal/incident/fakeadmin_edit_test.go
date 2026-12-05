@@ -23,12 +23,14 @@ func (editAdmins) AdminIdentities(int64) ([]detect.AdminIdentity, error) {
 // but distinguish old benign evidence from the edited message's evidence.
 type editEvidencePort struct {
 	*fake.Fake
-	copies int
+	copies   int
+	copiedIn []int // source ids of the last copy
 }
 
 func (p *editEvidencePort) CopyMessages(ctx context.Context, to, from int64, ids []int) ([]int, error) {
 	copied, err := p.Fake.CopyMessages(ctx, to, from, ids)
 	p.copies++
+	p.copiedIn = append([]int(nil), ids...)
 	for i := range copied {
 		copied[i] += 1000 * p.copies
 	}

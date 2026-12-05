@@ -109,3 +109,12 @@ func RelabelTokens(db *store.DB, scope, from, to, origin string, tokens []string
 	}
 	return db.RelabelSampleWithOrigin(scope, from, to, origin, TokenHash(tokens), tokens)
 }
+
+// ForgetTokens removes a tokenized sample recorded under label, adding
+// nothing in its place. See store.ForgetSample.
+func ForgetTokens(db *store.DB, scope, label string, tokens []string) (bool, error) {
+	if len(tokens) == 0 {
+		return false, nil
+	}
+	return db.ForgetSample(scope, label, TokenHash(tokens), tokens)
+}

@@ -8,6 +8,17 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Fixed
+
+- Replacing a review card after an edit no longer holds the moderator
+  sanction claim. A captcha answered during the replacement used to read it
+  as a sanction in flight, cancel itself and leave the newcomer muted.
+- **Lift (no learn)** after **Enforce** removes the spam sample Enforce
+  trained. The Bayes corpus used to keep it.
+- An edit or `/spam` on a later part of an album joins the album's incident.
+  It used to raise a second incident with its own card and decision while the
+  first card kept the old caption.
+
 ## [0.27.1] - 2026-12-05
 
 ### Fixed

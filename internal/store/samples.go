@@ -117,3 +117,42 @@ func (db *DB) RelabelSampleWithOrigin(scope, from, to, origin, hash string, toke
 	})
 	return relabeled, added, err
 }
+
+// HasSample reports whether a sample is recorded under scope and label.
+func (db *DB) HasSample(scope, label, hash string) (bool, error) {
+	var one int
+	err := db.Read().QueryRow(
+		`SELECT 1 FROM samples WHERE scope = ? AND label = ? AND normalized_hash = ?`,
+		scope, label, hash,
+	).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ForgetSample removes one recorded sample and its token counts in a single
+// transaction, without recording any other label. It is for a moderator who
+// withdraws an earlier lesson ("Lift (no learn)" after Enforce). A missing
+// sample changes nothing; forgot reports whether one was removed.
+func (db *DB) ForgetSample(scope, label, hash string, tokens []string) (forgot bool, err error) {
+	err = db.Write(func(tx *sql.Tx) error {
+		res, err := tx.Exec(
+			`DELETE FROM samples WHERE scope = ? AND label = ? AND normalized_hash = ?`,
+			scope, label, hash,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		forgot = n == 1
+		if !forgot {
+			return nil
+		}
+		return dropBayesTx(tx, scope, label, tokens)
+	})
+	return forgot, err
+}

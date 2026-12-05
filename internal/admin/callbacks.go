@@ -103,6 +103,7 @@ type Handler struct {
 	db             *store.DB
 	operators      map[int64]bool
 	trainer        func(chatID int64, label string, tokens []string) error
+	untrainer      func(chatID int64, label string, tokens []string) error
 	trustThreshold int
 	// enforcer applies the sanction to an incident that was only reported.
 	// It is injected rather than implemented here because the sanction lives
@@ -134,6 +135,14 @@ func NewHandler(port telegram.Port, db *store.DB, operators map[int64]bool) *Han
 // one per chat), and this package has no business knowing it.
 func (h *Handler) SetTrainer(t func(chatID int64, label string, tokens []string) error) {
 	h.trainer = t
+}
+
+// SetUntrainer installs the inverse of the trainer: it removes a sample the
+// trainer recorded under label, without adding another. "Lift (no learn)"
+// uses it to withdraw the spam an earlier Enforce press taught. A nil
+// untrainer (the default) leaves that spam learned.
+func (h *Handler) SetUntrainer(u func(chatID int64, label string, tokens []string) error) {
+	h.untrainer = u
 }
 
 // SetTrustThreshold configures the startup trust threshold for False positive.
@@ -252,11 +261,11 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 		if err != nil {
 			return "", err
 		}
-		// An "enf" claim is transient: an enforce press or an override that
+		// An "enf" or "rev" claim is transient: an enforce press or an override that
 		// may be publishing a replacement card not yet registered. Judging
 		// staleness then would strip the new card's buttons, so only a
 		// settled decision retires a non-current card here.
-		if !claimed && existing != string(ActEnforce) {
+		if !claimed && existing != string(ActEnforce) && existing != store.ReviewRefreshClaim {
 			current, err := h.db.IsIncidentCard(inc.ID, card)
 			if err != nil {
 				return "", err
@@ -349,14 +358,16 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 
 	case ActLiftNoLearn:
 		// Explicitly not a learning signal: no sample write, and the
-		// captured tokens are dropped rather than fed to Bayes.
+		// captured tokens are dropped rather than fed to Bayes. What an
+		// earlier Enforce press on this card taught is withdrawn too.
 		lifted, err := h.undo(ctx, inc)
 		if err != nil {
 			h.releaseClaim(inc.ID, act)
 			return "", err
 		}
+		forgot := h.forgetEnforcedSpam(inc)
 		h.dropTokens(inc.ID)
-		return joinReply("lifted (not learned)", lifted, ""), nil
+		return joinReply("lifted (not learned)", lifted, forgot), nil
 
 	case ActEnforce:
 		if h.enforcer == nil {
@@ -476,6 +487,8 @@ func decisionLabel(decision string) string {
 		return "lifted"
 	case ActEnforce:
 		return "enforced"
+	case store.ReviewRefreshClaim:
+		return "card being replaced, use the new one"
 	case "":
 		// Only reachable if the row vanished between the claim and the read.
 		return "unknown"
@@ -643,6 +656,35 @@ type Confirmation struct {
 	Reply    string
 	Trained  bool
 	TrainErr error
+}
+
+// forgetEnforcedSpam removes the spam sample an Enforce press trained on
+// this incident, and reports it for the reply. Enforce keeps the tokens for
+// exactly this (and for False positive). Best-effort, like training.
+func (h *Handler) forgetEnforcedSpam(inc store.IncidentRow) string {
+	if h.untrainer == nil {
+		return ""
+	}
+	enforced, err := h.db.HasSample(decisionScope, string(ActEnforce), strconv.FormatInt(inc.ID, 10))
+	if err != nil {
+		log.Printf("incident %d: reading enforce record: %v", inc.ID, err)
+		return "Enforce spam not forgotten"
+	}
+	if !enforced {
+		return ""
+	}
+	tokens, ok, err := h.db.GetIncidentTokens(inc.ID)
+	if err != nil || !ok {
+		if err != nil {
+			log.Printf("incident %d: reading tokens to forget: %v", inc.ID, err)
+		}
+		return "Enforce spam not forgotten"
+	}
+	if err := h.untrainer(inc.ChatID, "spam", tokens); err != nil {
+		log.Printf("incident %d: forgetting Enforce spam: %v", inc.ID, err)
+		return "Enforce spam not forgotten"
+	}
+	return "Enforce spam forgotten"
 }
 
 // dropTokens deletes the incident's captured tokens once it has been

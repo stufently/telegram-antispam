@@ -513,3 +513,66 @@ func bayesDocs(t *testing.T, db *store.DB) (spam, ham int) {
 	}
 	return spam, ham
 }
+
+// Lift (no learn) withdraws what an Enforce press on the same card taught,
+// and never touches a spam sample that Enforce did not record.
+func TestLiftAfterEnforceForgetsSpam(t *testing.T) {
+	for _, enforce := range []bool{true, false} {
+		t.Run(map[bool]string{true: "after enforce", false: "without enforce"}[enforce], func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			tokens := []string{"casino", "bonus"}
+			incidentID := reportedIncident(t, db, tokens)
+			f := fake.New()
+			h := NewHandler(f, db, map[int64]bool{7: true})
+			h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+				return true, true, db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute)
+			})
+			h.SetTrainer(func(_ int64, label string, tokens []string) error {
+				_, _, err := train.RelabelTokens(db, "global", "ham", label, "user", tokens)
+				return err
+			})
+			h.SetUntrainer(func(_ int64, label string, tokens []string) error {
+				_, err := train.ForgetTokens(db, "global", label, tokens)
+				return err
+			})
+			key := strconv.FormatInt(incidentID, 10)
+			if enforce {
+				if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, _, err := train.RelabelTokens(db, "global", "ham", "spam", "user", tokens); err != nil {
+				// The same text learned as spam elsewhere.
+				t.Fatal(err)
+			}
+			if spam, _ := bayesDocs(t, db); spam != 1 {
+				t.Fatalf("precondition: spam docs=%d", spam)
+			}
+			f2 := &replyPort{Fake: f}
+			h.port = f2
+			if err := h.Handle(context.Background(), Callback{ID: "c2", Data: encode(ActLiftNoLearn, key), PresserID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			wantSpam := map[bool]int{true: 0, false: 1}[enforce]
+			if spam, ham := bayesDocs(t, db); spam != wantSpam || ham != 0 {
+				t.Fatalf("after Lift: spam docs=%d ham docs=%d, want %d/0", spam, ham, wantSpam)
+			}
+			if enforce != strings.Contains(f2.text, "Enforce spam forgotten") {
+				t.Fatalf("reply %q", f2.text)
+			}
+			if _, ok, err := db.GetIncidentTokens(incidentID); err != nil || ok {
+				t.Fatalf("lifted incident kept its tokens: ok=%v err=%v", ok, err)
+			}
+		})
+	}
+}
+
+type replyPort struct {
+	*fake.Fake
+	text string
+}
+
+func (p *replyPort) AnswerCallback(_ context.Context, _, text string) error {
+	p.text = text
+	return nil
+}
