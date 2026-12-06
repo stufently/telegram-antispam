@@ -347,6 +347,34 @@ func TestOpsDefaultsAppliedWhenUnset(t *testing.T) {
 	if o.DigestInterval.Duration() != 24*time.Hour {
 		t.Errorf("DigestInterval: want 24h default, got %v", o.DigestInterval.Duration())
 	}
+	if o.IncidentTokenRetention.Duration() != 90*24*time.Hour {
+		t.Errorf("IncidentTokenRetention: want 90-day default, got %v", o.IncidentTokenRetention.Duration())
+	}
+}
+
+// TestOpsIncidentTokenRetention checks that an explicit
+// ops.incident_token_retention is honored and that a zero or negative value
+// falls back to the 90-day default instead of disabling the prune.
+func TestOpsIncidentTokenRetention(t *testing.T) {
+	cases := []struct {
+		val  string
+		want time.Duration
+	}{
+		{"720h", 30 * 24 * time.Hour},
+		{"1s", time.Second},
+		{"0s", 90 * 24 * time.Hour},
+		{"-1h", 90 * 24 * time.Hour},
+	}
+	for _, tc := range cases {
+		yaml := baseValidYAML + "ops:\n  incident_token_retention: " + tc.val + "\n"
+		c, err := Parse([]byte(yaml))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.val, err)
+		}
+		if got := c.Ops.IncidentTokenRetention.Duration(); got != tc.want {
+			t.Errorf("%s: want %v, got %v", tc.val, tc.want, got)
+		}
+	}
 }
 
 // TestOpsExplicitValuesNotOverridden checks that explicit ops.metrics_enabled:

@@ -350,6 +350,11 @@ ops:
   # How often the digest is sent. A non-positive value falls back to the
   # default. Default: 24h.
   digest_interval: 24h
+  # How long an unreviewed incident's captured tokens are kept so a late
+  # "Confirm spam" / "False positive" press can still train Bayes. Reviewed
+  # incidents drop them at once. Read at startup. A non-positive value falls
+  # back to the default. Default: 2160h (90 days).
+  incident_token_retention: 2160h
 
 # llm configures the optional, opt-in borderline LLM adjudication stage
 # (spec §5.4). It runs configured external classification APIs over a message whose
