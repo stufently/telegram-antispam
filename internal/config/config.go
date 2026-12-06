@@ -400,7 +400,8 @@ type Ops struct {
 	// IncidentTokenRetention is how long an unreviewed incident's captured
 	// tokens are kept for a later admin button to train Bayes on. Reviewed
 	// incidents drop their tokens at once; this only bounds the queue nobody
-	// acted on. Read at startup. Default: 2160h (90 days). A non-positive
+	// acted on. Read at startup; the prune runs at startup and then daily, so
+	// a row can outlive it by up to a day. Default: 2160h (90 days). A non-positive
 	// value falls back to the default rather than disabling the prune, which
 	// would keep message-derived content forever.
 	IncidentTokenRetention Duration `yaml:"incident_token_retention"`

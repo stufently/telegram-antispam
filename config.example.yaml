@@ -352,7 +352,8 @@ ops:
   digest_interval: 24h
   # How long an unreviewed incident's captured tokens are kept so a late
   # "Confirm spam" / "False positive" press can still train Bayes. Reviewed
-  # incidents drop them at once. Read at startup. A non-positive value falls
+  # incidents drop them at once. Read at startup; the prune runs at startup
+  # and then daily, so a token can outlive this by up to a day. A non-positive value falls
   # back to the default. Default: 2160h (90 days).
   incident_token_retention: 2160h
 
