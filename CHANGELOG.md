@@ -8,6 +8,13 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Changed
+
+- Unreviewed incidents keep their captured tokens for 90 days instead of 30,
+  so a late **Confirm spam** / **False positive** press still trains Bayes.
+  The window is now `ops.incident_token_retention` (default `2160h`, read at
+  startup; a non-positive value falls back to the default).
+
 ## [0.27.2] - 2026-12-05
 
 ### Fixed

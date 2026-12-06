@@ -55,12 +55,6 @@ const (
 	perChatRateRPS  = 1
 	perChatBurst    = 3
 
-	// incidentTokenRetention bounds how long an unreviewed incident's
-	// captured tokens are kept. Long enough that an admin can still act on
-	// a digest from weeks ago; short enough that the database is not a
-	// growing archive of message-derived content.
-	incidentTokenRetention = 30 * 24 * time.Hour
-
 	// telegramProbeInterval is how often the bot proves it can still reach
 	// Telegram; telegramLivenessWindow is how long that may keep failing
 	// before /livez reports unhealthy and the kubelet restarts the pod.
@@ -905,6 +899,7 @@ func main() {
 	// a button on would otherwise keep message-derived content forever. Runs
 	// once at startup and then daily; failures are logged, never fatal.
 	startBackground(func() {
+		incidentTokenRetention := cfg.Ops.IncidentTokenRetention.Duration()
 		prune := func() {
 			n, err := db.PruneIncidentTokens(incidentTokenRetention)
 			if err != nil {

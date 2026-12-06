@@ -397,7 +397,18 @@ type Ops struct {
 	// lesson: a non-positive interval would panic time.NewTicker in the
 	// scheduler goroutine).
 	DigestInterval Duration `yaml:"digest_interval"`
+	// IncidentTokenRetention is how long an unreviewed incident's captured
+	// tokens are kept for a later admin button to train Bayes on. Reviewed
+	// incidents drop their tokens at once; this only bounds the queue nobody
+	// acted on. Read at startup; the prune runs at startup and then daily, so
+	// a row can outlive it by up to a day. Default: 2160h (90 days). A non-positive
+	// value falls back to the default rather than disabling the prune, which
+	// would keep message-derived content forever.
+	IncidentTokenRetention Duration `yaml:"incident_token_retention"`
 }
+
+// DefaultIncidentTokenRetention is the ops.incident_token_retention default.
+const DefaultIncidentTokenRetention = 90 * 24 * time.Hour
 
 // MediaShadow configures the image shadow of the captionless-media stage:
 // the photo is downloaded, sent to TypeSafe's JEV with image questions
@@ -948,6 +959,9 @@ func (c *Config) applyOpsDefaults() {
 	}
 	if c.Ops.DigestInterval <= 0 {
 		c.Ops.DigestInterval = Duration(24 * time.Hour)
+	}
+	if c.Ops.IncidentTokenRetention <= 0 {
+		c.Ops.IncidentTokenRetention = Duration(DefaultIncidentTokenRetention)
 	}
 }
 
