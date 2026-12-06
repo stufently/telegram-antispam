@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-06
+
 ### Changed
 
 - Unreviewed incidents keep their captured tokens for 90 days instead of 30,
