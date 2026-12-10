@@ -56,20 +56,27 @@ func runGibberishReport(args []string, out io.Writer, open func(string) (*store.
 }
 
 // gibberishOutcome classifies what happened to the message: "passed" (no
-// incident), else the moderators' answer as jev-report folds it.
+// incident), a moderator's answer (a button, an Enforce press, a /spam), or
+// "auto" — the bot sanctioned on its own and nobody has answered the card,
+// which is the detector's opinion, not a confirmation.
 func gibberishOutcome(o store.GibberishObservation) (class, decision string) {
-	if o.IncidentID == 0 {
+	switch {
+	case o.IncidentID == 0:
 		return "passed", "-"
+	case o.Decision != "":
+		return decisionClass(o.Decision), o.Decision
+	case o.Reason == "manual_spam" || o.Reason == "manual_ban":
+		return "spam", o.Reason
+	case o.Enforced:
+		return "spam", "enforced"
+	case effectiveDecision(store.SignalIncident{State: o.State, DryRun: o.DryRun}) == "enforced":
+		return "auto", "auto-sanctioned"
+	default:
+		return "undecided", "-"
 	}
-	decision = effectiveDecision(store.SignalIncident{State: o.State, DryRun: o.DryRun, Decision: o.Decision})
-	class = decisionClass(decision)
-	if decision == "" {
-		decision = "-"
-	}
-	return class, decision
 }
 
-type gibberishTally struct{ spam, ham, undecided, passed, other int }
+type gibberishTally struct{ spam, ham, undecided, auto, passed, other int }
 
 func (t *gibberishTally) add(class string) {
 	switch class {
@@ -79,6 +86,8 @@ func (t *gibberishTally) add(class string) {
 		t.ham++
 	case "undecided":
 		t.undecided++
+	case "auto":
+		t.auto++
 	case "passed":
 		t.passed++
 	default:
@@ -113,11 +122,11 @@ func writeGibberishReport(out io.Writer, rows []store.GibberishObservation, days
 	_ = tw.Flush()
 	_, _ = fmt.Fprintf(out, "\n%d answer(s) in the last %d day(s)\n", len(rows), days)
 	tw = tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "bucket\tspam\tham\tundecided\tpassed\tother")
-	_, _ = fmt.Fprintf(tw, "gibberish >= %.2f\t%d\t%d\t%d\t%d\t%d\n", cut, high.spam, high.ham, high.undecided, high.passed, high.other)
-	_, _ = fmt.Fprintf(tw, "gibberish < %.2f\t%d\t%d\t%d\t%d\t%d\n", cut, low.spam, low.ham, low.undecided, low.passed, low.other)
+	_, _ = fmt.Fprintln(tw, "bucket\tspam\tham\tundecided\tauto\tpassed\tother")
+	_, _ = fmt.Fprintf(tw, "gibberish >= %.2f\t%d\t%d\t%d\t%d\t%d\t%d\n", cut, high.spam, high.ham, high.undecided, high.auto, high.passed, high.other)
+	_, _ = fmt.Fprintf(tw, "gibberish < %.2f\t%d\t%d\t%d\t%d\t%d\t%d\n", cut, low.spam, low.ham, low.undecided, low.auto, low.passed, low.other)
 	_ = tw.Flush()
 	_, _ = fmt.Fprintf(out, "would flag (>= %.2f): %d, of them moderators said spam: %d, said ham: %d, no incident (check by hand): %d\n",
-		cut, high.spam+high.ham+high.undecided+high.passed+high.other, high.spam, high.ham, high.passed)
+		cut, high.spam+high.ham+high.undecided+high.auto+high.passed+high.other, high.spam, high.ham, high.passed)
 	_, _ = fmt.Fprintf(out, "spam the question missed (< %.2f): %d\n", cut, low.spam)
 }

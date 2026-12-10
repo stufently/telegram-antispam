@@ -186,17 +186,16 @@ func (j JEV) scoreWithGibberish(ctx context.Context, text, prompt string) (float
 	if len(data) > maxResponse {
 		return 0, nil, errors.New("jev: response too large")
 	}
+	// Answers are decoded one by one, so a malformed shadow answer cannot
+	// reject the spam answer next to it.
 	var out struct {
-		Answers map[string]struct {
-			Type string   `json:"type"`
-			Noul *float64 `json:"noul"`
-		} `json:"answers"`
+		Answers map[string]json.RawMessage `json:"answers"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return 0, nil, errors.New("jev: invalid JSON response")
 	}
-	answer, ok := out.Answers["spam"]
-	if !ok || answer.Type != "noul" || answer.Noul == nil {
+	answer, ok := jevNoul(out.Answers["spam"])
+	if !ok {
 		return 0, nil, errors.New("jev: missing or invalid spam answer")
 	}
 	p := *answer.Noul
@@ -208,10 +207,24 @@ func (j JEV) scoreWithGibberish(ctx context.Context, text, prompt string) (float
 	}
 	// The shadow answer is checked on its own: a bad one is dropped, it
 	// never turns a valid spam answer into a failed vote.
-	if g, ok := out.Answers[jevGibberishQuestionID]; ok && g.Type == "noul" && g.Noul != nil {
+	if g, ok := jevNoul(out.Answers[jevGibberishQuestionID]); ok {
 		if v := *g.Noul; !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1 {
 			return p, &v, nil
 		}
 	}
 	return p, nil, nil
+}
+
+type jevAnswer struct {
+	Type string   `json:"type"`
+	Noul *float64 `json:"noul"`
+}
+
+// jevNoul decodes one typed answer; false when it is absent or not a noul.
+func jevNoul(raw json.RawMessage) (jevAnswer, bool) {
+	var a jevAnswer
+	if len(raw) == 0 || json.Unmarshal(raw, &a) != nil || a.Type != "noul" || a.Noul == nil {
+		return jevAnswer{}, false
+	}
+	return a, true
 }

@@ -624,18 +624,27 @@ func learnIncident(db *store.DB, inc store.IncidentRow, label string, trainer fu
 	if !ok {
 		return "not trained", false, nil
 	}
+	// The decision does not end the review (Enforce): snapshot what is
+	// learned, so an overturn can withdraw it after a prune. Written BEFORE
+	// training, so a crash in between cannot leave learned spam without it.
+	snapshot := ""
+	if keep {
+		if err := db.SaveEnforcedTokens(inc.ID, tokens); err != nil {
+			log.Printf("incident %d: saving enforced tokens: %v", inc.ID, err)
+			snapshot = " (no undo snapshot)"
+		}
+	}
 	if err := trainer(inc.ChatID, label, tokens); err != nil {
 		// The tokens are deliberately KEPT: a failed attempt must stay
 		// retryable, and dropping them would make the loss permanent.
+		// Nothing was learned, so there is nothing for a snapshot to undo.
+		if keep && snapshot == "" {
+			_ = db.DeleteEnforcedTokens(inc.ID)
+		}
 		return "not trained", false, fmt.Errorf("train: %w", err)
 	}
 	if keep {
-		// The decision does not end the review (Enforce): snapshot what
-		// was learned, so an overturn can withdraw it after a prune.
-		if err := db.SaveEnforcedTokens(inc.ID, tokens); err != nil {
-			log.Printf("incident %d: saving enforced tokens: %v", inc.ID, err)
-		}
-		return "trained " + label, true, nil
+		return "trained " + label + snapshot, true, nil
 	}
 	// Errors are ignored: the periodic prune is the backstop, and failing a
 	// decision over bookkeeping would be worse than a stale row.

@@ -343,14 +343,16 @@ func (db *DB) PruneIncidentTokens(maxAge time.Duration) (int64, error) {
 // kept it. This row is not pruned: it mirrors a sample the Bayes store has
 // learned, and it is deleted when a moderator's final decision on the incident
 // (False positive, Lift, Confirm spam) has used it. An empty list writes
-// nothing; a second Enforce keeps the first snapshot.
+// nothing. The caller writes it before training and deletes it when training
+// fails; only one Enforce per incident ever trains (a sanctioned incident
+// refuses a second), so a replace never discards a learned snapshot.
 func (db *DB) SaveEnforcedTokens(incidentID int64, tokens []string) error {
 	if len(tokens) == 0 {
 		return nil
 	}
 	return db.Write(func(tx *sql.Tx) error {
 		_, err := tx.Exec(
-			"INSERT OR IGNORE INTO enforced_tokens(incident_id, tokens) VALUES(?,?)",
+			"INSERT OR REPLACE INTO enforced_tokens(incident_id, tokens) VALUES(?,?)",
 			incidentID, strings.Join(tokens, tokenSep),
 		)
 		return err

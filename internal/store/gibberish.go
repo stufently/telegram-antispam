@@ -50,6 +50,9 @@ type GibberishObservation struct {
 	DryRun     bool
 	Decision   string
 	Reason     string
+	// Enforced is set when a moderator's Enforce press is recorded on the
+	// incident (its claim is released, so Decision alone cannot tell).
+	Enforced bool
 }
 
 // GibberishObservations lists answers recorded at or after since (unix
@@ -58,7 +61,8 @@ type GibberishObservation struct {
 func (db *DB) GibberishObservations(since int64) ([]GibberishObservation, error) {
 	rows, err := db.Read().Query(`
 SELECT g.chat_id, g.message_id, g.score, g.created_at,
-  COALESCE(i.id, 0), COALESCE(i.state, ''), COALESCE(i.dry_run, 0), COALESCE(i.decision, ''), COALESCE(a.reason, '')
+  COALESCE(i.id, 0), COALESCE(i.state, ''), COALESCE(i.dry_run, 0), COALESCE(i.decision, ''), COALESCE(a.reason, ''),
+  EXISTS(SELECT 1 FROM samples s WHERE s.scope = 'incident' AND s.label = 'enf' AND s.normalized_hash = CAST(i.id AS TEXT))
 FROM jev_gibberish g
 LEFT JOIN incidents i ON i.chat_id = g.chat_id AND i.message_id = g.message_id
 LEFT JOIN audit a ON a.incident_id = i.id
@@ -71,11 +75,12 @@ ORDER BY g.created_at, g.chat_id, g.message_id`, since)
 	var out []GibberishObservation
 	for rows.Next() {
 		var o GibberishObservation
-		var dry int
-		if err := rows.Scan(&o.ChatID, &o.MessageID, &o.Score, &o.CreatedAt, &o.IncidentID, &o.State, &dry, &o.Decision, &o.Reason); err != nil {
+		var dry, enforced int
+		if err := rows.Scan(&o.ChatID, &o.MessageID, &o.Score, &o.CreatedAt, &o.IncidentID, &o.State, &dry, &o.Decision, &o.Reason, &enforced); err != nil {
 			return nil, err
 		}
 		o.DryRun = dry != 0
+		o.Enforced = o.IncidentID != 0 && enforced != 0
 		out = append(out, o)
 	}
 	return out, rows.Err()

@@ -707,3 +707,24 @@ func tokenCount(t *testing.T, db *store.DB, token, label string) int {
 	}
 	return n
 }
+
+// A failed Enforce training leaves no snapshot: nothing was learned, so a
+// later overturn must not withdraw a sample on its behalf.
+func TestEnforceTrainingFailureLeavesNoSnapshot(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	incidentID := reportedIncident(t, db, []string{"casino", "bonus"})
+	f := fake.New()
+	h := NewHandler(f, db, map[int64]bool{7: true})
+	h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+		return true, true, db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute)
+	})
+	h.SetTrainer(func(int64, string, []string) error { return errors.New("busy") })
+	key := strconv.FormatInt(incidentID, 10)
+	if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetEnforcedTokens(incidentID); err != nil || ok {
+		t.Fatalf("snapshot after failed training: ok=%v err=%v", ok, err)
+	}
+}

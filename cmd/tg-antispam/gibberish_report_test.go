@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,6 +46,28 @@ func TestGibberishReportComparesAnswersWithOutcomes(t *testing.T) {
 	answer(4, 0.10) // low, spam the question missed
 	incident(4, "manual_spam", "confirm")
 	answer(5, 0.05) // low, passed: not listed without -all
+	answer(6, 0.95) // high, the bot sanctioned on its own: not a confirmation
+	auto, _, err := db.InsertPending(-100, 6, 7, 0, false, domain.Verdict{Action: domain.ActionDeleteMute, Reason: "llm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetIncidentState(auto, domain.StateActed); err != nil {
+		t.Fatal(err)
+	}
+	answer(7, 0.75) // high, a review card a moderator enforced
+	enforced, _, err := db.InsertPending(-100, 7, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine, Reason: "llm_review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkIncidentEnforced(enforced, domain.ActionDeleteMute); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetIncidentState(enforced, domain.StateActed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InsertSample("incident", "enf", "user", strconv.FormatInt(enforced, 10)); err != nil {
+		t.Fatal(err)
+	}
 	_ = db.Close()
 
 	var out bytes.Buffer
@@ -53,8 +76,10 @@ func TestGibberishReportComparesAnswersWithOutcomes(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"5 answer(s) in the last 7 day(s)",
-		"would flag (>= 0.50): 3, of them moderators said spam: 1, said ham: 1, no incident (check by hand): 1",
+		"7 answer(s) in the last 7 day(s)",
+		"would flag (>= 0.50): 5, of them moderators said spam: 2, said ham: 1, no incident (check by hand): 1",
+		"auto-sanctioned",
+		"enforced",
 		"spam the question missed (< 0.50): 1",
 		"manual_spam",
 	} {
@@ -62,14 +87,14 @@ func TestGibberishReportComparesAnswersWithOutcomes(t *testing.T) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "  5  ") || strings.Count(got, "-100") != 4 {
+	if strings.Count(got, "-100") != 6 {
 		t.Fatalf("listing without -all:\n%s", got)
 	}
 	out.Reset()
 	if err := runGibberishReport([]string{"-db", path, "-all"}, &out, store.Open); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(out.String(), "-100") != 5 {
+	if strings.Count(out.String(), "-100") != 7 {
 		t.Fatalf("-all listing:\n%s", out.String())
 	}
 	if !knownSubcommands["gibberish-report"] {

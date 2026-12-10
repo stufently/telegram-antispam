@@ -182,7 +182,9 @@ func (db *DB) Migrate() error {
 // copies the captured tokens of every incident an Enforce press recorded and
 // nobody has decided since (its token row is still there): those are the
 // tokens that press trained, and without the copy the next prune would leave
-// that spam impossible to withdraw. The copy runs once, when the table is
+// that spam impossible to withdraw. An incident already decided (fp, lift,
+// confirm — whose training failed and left its tokens) is skipped: no button
+// will use a snapshot there. The copy runs once, when the table is
 // new, so a stale token row cannot resurrect a snapshot a decision removed.
 // "incident"/"enf" are admin.decisionScope and admin.ActEnforce.
 func migrateEnforcedTokens(tx *sql.Tx) error {
@@ -207,7 +209,9 @@ CREATE TABLE enforced_tokens (
 	_, err := tx.Exec(`
 INSERT OR IGNORE INTO enforced_tokens(incident_id, tokens)
 SELECT t.incident_id, t.tokens FROM incident_tokens t
-WHERE t.tokens != '' AND CAST(t.incident_id AS TEXT) IN (
+JOIN incidents i ON i.id = t.incident_id
+WHERE t.tokens != '' AND i.decision NOT IN ('fp', 'lift', 'confirm')
+AND CAST(t.incident_id AS TEXT) IN (
 	SELECT normalized_hash FROM samples WHERE scope = 'incident' AND label = 'enf')`)
 	return err
 }

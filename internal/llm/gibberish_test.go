@@ -55,6 +55,7 @@ func TestJEVGibberishShadow(t *testing.T) {
 		{"asked and answered", true, true, good, true, ptr(0.87)},
 		{"answer missing", true, true, `{"spam":{"type":"noul","noul":0.1}}`, true, nil},
 		{"answer out of range", true, true, `{"spam":{"type":"noul","noul":0.1},"gibberish":{"type":"noul","noul":1.5}}`, true, nil},
+		{"answer not a number", true, true, `{"spam":{"type":"noul","noul":0.1},"gibberish":{"type":"noul","noul":"0.9"}}`, true, nil},
 		{"answer wrong type", true, true, `{"spam":{"type":"noul","noul":0.1},"gibberish":{"type":"bool","noul":0.9}}`, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
