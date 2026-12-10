@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-10
+
 ### Changed
 
 - JEV photo shadow: the `jev_image` audit detail now records the caption
