@@ -290,8 +290,9 @@ WHERE id=?`,
 const llmVotesSignal = "llm_votes"
 
 // A moderator's verdict replaces the audit reasons but retains the media
-// shadow scores and individual LLM votes for evaluating those providers.
-var observationSignals = map[string]bool{"jev_image": true, llmVotesSignal: true}
+// shadow scores, the JEV gibberish shadow and individual LLM votes for
+// evaluating those providers.
+var observationSignals = map[string]bool{"jev_image": true, "jev_gibberish": true, llmVotesSignal: true}
 
 func replaceAuditVotes(tx *sql.Tx, id int64, votes domain.Signal) error {
 	signals, err := readAuditSignals(tx, id)

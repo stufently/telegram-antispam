@@ -474,6 +474,14 @@ llm:
   #    max_symbols: 6000      # positive Unicode character limit, includes metadata
   #    # Unlike OpenAI/Anthropic, api_base is the COMPLETE endpoint.
   #    api_base: "https://api.typesafe.ai/v1/systemone"
+  #    # Shadow gibberish question (umputun/tg-spam #468), voting JEV only:
+  #    # the same call also asks "is this random keyboard mashing?". The
+  #    # answer is ONLY a card line "JEV gibberish (shadow, no effect)" and
+  #    # the audit signal jev_gibberish; it never votes. Asked only when the
+  #    # message has no metadata/reply line. Unset = not asked. Each answer is
+  #    # kept 30 days as (chat, message, probability) for `gibberish-report`.
+  #    # Metric: tg_antispam_jev_gibberish_shadow_total{result=above|below|missing}.
+  #    gibberish_shadow_threshold: 0.50
   # JEV uses a typed spam question; the selected prompt replaces its instructions.
   # criteria_* fill the question's criteria (per chat via criteria_overrides). temperature/max_tokens do not apply. The default
   # threshold is a starting point, not a measured accuracy guarantee for

@@ -8,6 +8,16 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Added
+
+- JEV gibberish shadow (idea from umputun/tg-spam #468):
+  `llm.providers[].gibberish_shadow_threshold` on the voting JEV provider asks
+  "is this random keyboard mashing?" in the same call. Label only: the card
+  line `JEV gibberish (shadow, no effect)` and the audit signal
+  `jev_gibberish`; it never votes. Answers are kept 30 days (ids and a
+  probability), counted in `tg_antispam_jev_gibberish_shadow_total`, and
+  compared with outcomes by `tg-antispam gibberish-report`.
+
 ### Fixed
 
 - **False positive** and **Lift (no learn)** after **Enforce** withdraw the

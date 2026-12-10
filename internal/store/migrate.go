@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS incident_tokens (
 	created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
 	FOREIGN KEY(incident_id) REFERENCES incidents(id)
 );
+CREATE TABLE IF NOT EXISTS jev_gibberish (
+	chat_id    INTEGER NOT NULL,
+	message_id INTEGER NOT NULL,
+	score      REAL    NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+	PRIMARY KEY(chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS audit (
 	incident_id INTEGER NOT NULL,
 	action      TEXT    NOT NULL,

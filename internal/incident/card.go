@@ -84,6 +84,15 @@ func formatCard(id int64, inc domain.Incident, chatTitle, note string, willAct b
 			break
 		}
 	}
+	// JEV's shadow gibberish answer: a label, it never voted.
+	for _, sig := range inc.Verdict.Signals {
+		if sig.Name == llm.SignalJEVGibberish {
+			if line, ok := llm.GibberishCardLine(sig.Detail); ok {
+				fmt.Fprintf(&b, "\n%s", line)
+			}
+			break
+		}
+	}
 	// The media shadow's scores: a label for sorting cards, never a reason
 	// for the action above (the verdict was decided before it ran).
 	for _, sig := range inc.Verdict.Signals {

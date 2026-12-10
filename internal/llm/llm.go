@@ -43,6 +43,26 @@ type Vote struct {
 	OK       bool
 	Err      error
 	Score    *float64
+	// Gibberish is JEV's answer to the shadow gibberish question, when it was
+	// asked and answered. Observation only: no policy reads it.
+	Gibberish *float64
+}
+
+// gibberishScorer is a Scorer that may also answer the shadow gibberish
+// question in the same call (JEV with the question configured).
+type gibberishScorer interface {
+	scoreWithGibberish(ctx context.Context, text, prompt string) (float64, *float64, error)
+}
+
+// Gibberish returns the first answer to the shadow gibberish question among
+// the votes, if any provider gave one.
+func (o Outcome) Gibberish() (float64, bool) {
+	for _, v := range o.Votes {
+		if v.OK && v.Gibberish != nil {
+			return *v.Gibberish, true
+		}
+	}
+	return 0, false
 }
 
 // Policy is how the Judge combines multiple providers' verdicts.
@@ -131,8 +151,11 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 			var spam bool
 			var err error
 			var value float64
+			var gibberish *float64
 			scorer, scored := p.(Scorer)
-			if scored {
+			if gs, ok := p.(gibberishScorer); ok && scored {
+				value, gibberish, err = gs.scoreWithGibberish(ctx, text, prompt)
+			} else if scored {
 				value, err = scorer.Score(ctx, text, prompt)
 			} else {
 				spam, err = p.Classify(ctx, text, prompt)
@@ -147,7 +170,10 @@ func (j Judge) adjudicateEach(ctx context.Context, text string, prompts []string
 				score = &value
 				spam = value >= scorer.Cutoff()
 			}
-			done <- answer{i: i, vote: Vote{Provider: name, Spam: spam, OK: err == nil, Err: err, Score: score}}
+			if err != nil {
+				gibberish = nil
+			}
+			done <- answer{i: i, vote: Vote{Provider: name, Spam: spam, OK: err == nil, Err: err, Score: score, Gibberish: gibberish}}
 		}(i, p, out.Votes[i].Provider, prompt)
 	}
 	received := make([]bool, len(j.Providers))
@@ -251,6 +277,21 @@ type chatIDKey struct{}
 // concurrent calls for different chats never share mutable state.
 func WithChatID(ctx context.Context, chatID int64) context.Context {
 	return context.WithValue(ctx, chatIDKey{}, chatID)
+}
+
+type gibberishKey struct{}
+
+// WithGibberishQuestion allows a provider configured with the shadow
+// gibberish question to ask it on this call. The caller withholds it when
+// the judged text carries lines the sender did not write (metadata, reply
+// facts), which would make any message look like words.
+func WithGibberishQuestion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gibberishKey{}, true)
+}
+
+func gibberishAllowed(ctx context.Context) bool {
+	ok, _ := ctx.Value(gibberishKey{}).(bool)
+	return ok
 }
 
 // ChatIDFrom returns the chat recorded by WithChatID.
