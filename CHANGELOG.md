@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-10
+
 ### Added
 
 - JEV gibberish shadow (idea from umputun/tg-spam #468):
