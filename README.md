@@ -423,6 +423,25 @@ that part is not a photo, the card carries no label.
 how the scores line up with the buttons: `enf`/`confirm` count as spam, `fp`/`lift`
 as not spam. It reads the database only and prints no message text.
 
+### JEV gibberish shadow
+
+`llm.providers[].gibberish_shadow_threshold` on the voting JEV provider adds a
+second question to the same JEV call, taken verbatim from umputun/tg-spam #468:
+is the message random keyboard mashing ("dsfg dfgh ewrt xczv")? It is a
+**shadow**: the answer never votes and changes no verdict. A card the message
+gets anyway carries `JEV gibberish (shadow, no effect): 0.87 >= 0.50`, and the
+incident's audit row the `jev_gibberish` signal. The question is asked only
+when the judged text has no metadata or reply line, and only for messages that
+reach the LLM stage at all. Every answer is kept for 30 days as chat id,
+message id and probability (no text) and counted in
+`tg_antispam_jev_gibberish_shadow_total{result=above|below|missing}`.
+
+`tg-antispam gibberish-report [-days 7] [-threshold 0.5] [-all]` lines the answers
+up with what happened to the same message: passed, or an incident (from the
+detector or a moderator's `/spam`) and its decision. It lists answers at or above
+the threshold and any with an incident, and summarizes what the question would
+have flagged and the spam it missed.
+
 See [`config.example.yaml`](config.example.yaml) for every option with documented defaults.
 
 ## Architecture

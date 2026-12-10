@@ -74,6 +74,10 @@ const (
 	// very most — so this window is orders of magnitude wider than the
 	// duplicate it defends against, while keeping the table bounded.
 	updateDedupWindow int64 = 100_000
+
+	// gibberishRetention bounds the JEV gibberish shadow's answers (ids and
+	// a probability): long enough for the weekly gibberish-report.
+	gibberishRetention = 30 * 24 * time.Hour
 )
 
 // allowedUpdates is the inbound set long polling subscribes to. Tests read
@@ -135,7 +139,7 @@ func chatScope(chatID int64) string { return fmt.Sprintf("chat:%d", chatID) }
 
 // knownSubcommands are the only arguments this binary accepts. The bot itself
 // takes none.
-var knownSubcommands = map[string]bool{"import": true, "backup": true, "decide": true, "jev-report": true}
+var knownSubcommands = map[string]bool{"import": true, "backup": true, "decide": true, "jev-report": true, "gibberish-report": true}
 
 // unknownSubcommand returns the offending argument when the command line is
 // not one this binary understands, and "" when it is. Falling through to the
@@ -267,6 +271,16 @@ func main() {
 			return store.Open(p)
 		}); err != nil {
 			log.Fatalf("jev-report: %v", err)
+		}
+		os.Exit(0)
+	}
+
+	// gibberish-report: the JEV gibberish shadow against what happened.
+	if len(os.Args) > 1 && os.Args[1] == "gibberish-report" {
+		if err := runGibberishReport(os.Args[2:], os.Stdout, func(p string) (*store.DB, error) {
+			return store.Open(p)
+		}); err != nil {
+			log.Fatalf("gibberish-report: %v", err)
 		}
 		os.Exit(0)
 	}
@@ -799,6 +813,10 @@ func main() {
 	if *cfg.LLM.Enabled && len(cfg.LLM.Providers) > 0 {
 		provs := llmProviders(cfg.LLM)
 		stage = newLLMStage(cfg.LLM, provs, reg, cfg.LLM.HTTPTimeout.Duration())
+		stage.recordGibberish = db.RecordGibberish
+		if stage.gibberishThreshold > 0 {
+			log.Printf("JEV gibberish shadow enabled: threshold=%.2f, label only, answers kept %s", stage.gibberishThreshold, gibberishRetention)
+		}
 		bayesBorderlineBand = cfg.LLM.BorderlineBand
 		log.Printf("LLM borderline stage enabled: %d provider(s), %d shadow, policy=%s, band=%.3g",
 			len(provs), len(stage.shadowIndices), cfg.LLM.Policy, bayesBorderlineBand)
@@ -906,6 +924,13 @@ func main() {
 				log.Printf("prune incident tokens: %v", err)
 			} else if n > 0 {
 				log.Printf("pruned %d incident token row(s) older than %s", n, incidentTokenRetention)
+			}
+			// The gibberish shadow's answers are ids and a number, kept
+			// only long enough for the weekly comparison.
+			if n, err := db.PruneGibberish(gibberishRetention); err != nil {
+				log.Printf("prune gibberish answers: %v", err)
+			} else if n > 0 {
+				log.Printf("pruned %d gibberish answer(s) older than %s", n, gibberishRetention)
 			}
 			// Same ticker, same reason: the update dedup table grew by one
 			// row per update forever, on a volume that also holds the
@@ -1110,6 +1135,12 @@ func senderKindFor(inc store.IncidentRow) domain.SenderKind {
 // reason: replying under a forwarded channel post is ordinary chat behavior
 // and would tag most replies in an active chat, while an attachment type is
 // rare and sharp.
+// llmMessageHasContext reports whether llmMessageText prefixes lines the
+// sender did not write (structural or reply facts).
+func llmMessageHasContext(m domain.Message) bool {
+	return len(structuralFacts(m)) > 0 || len(replyParentFacts(m)) > 0
+}
+
 func llmMessageText(m domain.Message) string {
 	text := m.Text
 	// A poll's or checklist's text lives outside Text; without it the model

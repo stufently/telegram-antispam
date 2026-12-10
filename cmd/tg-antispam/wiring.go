@@ -72,8 +72,12 @@ func newAdminHandler(port telegram.Port, db *store.DB, cfg *config.Config, cfgSt
 func newDecide(workCtx context.Context, cfg *config.Config, cascade detect.Cascade, stage *llmStage, reg *ops.Registry) func(domain.Message, bool) (domain.Verdict, bool) {
 	return func(m domain.Message, edited bool) (domain.Verdict, bool) {
 		v, ok := cascade.Decide(m, edited)
+		var gibberish domain.Signal
+		var labelled bool
 		if !ok && stage != nil && hasBorderline(v) {
-			if lv, hit := stage.adjudicate(workCtx, m).Verdict(cfg.Action); hit {
+			out := stage.adjudicate(workCtx, m)
+			gibberish, labelled = stage.gibberishLabel(out)
+			if lv, hit := out.Verdict(cfg.Action); hit {
 				v, ok = lv, true
 			}
 		}
@@ -84,6 +88,11 @@ func newDecide(workCtx context.Context, cfg *config.Config, cascade detect.Casca
 			if rv, hit := cascade.ReviewCandidate(m); hit {
 				v, ok = rv, true
 			}
+		}
+		// The gibberish shadow is appended to whatever was decided, on a
+		// copy of the signal list, after the decision: a label, never a vote.
+		if labelled {
+			v.Signals = append(append([]domain.Signal(nil), v.Signals...), gibberish)
 		}
 		if ok {
 			// The action label is the verdict's own: a review-only verdict

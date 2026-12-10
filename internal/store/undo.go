@@ -331,3 +331,57 @@ func (db *DB) PruneIncidentTokens(maxAge time.Duration) (int64, error) {
 	})
 	return n, err
 }
+
+// SaveEnforcedTokens keeps the tokens an Enforce press trained as spam, so a
+// later False positive or Lift (no learn) can withdraw exactly that sample.
+//
+// It is a separate row from incident_tokens on purpose. That row is the
+// CARD's text: an edit replaces it, and the retention prune deletes it after
+// ops.incident_token_retention. Enforce hands its claim back, so the card can
+// be overturned months later; with only that row, an overturn after the prune
+// (or after an edit) could not find the spam it had to remove, and the corpus
+// kept it. This row is not pruned: it mirrors a sample the Bayes store has
+// learned, and it is deleted when a moderator's final decision on the incident
+// (False positive, Lift, Confirm spam) has used it. An empty list writes
+// nothing. The caller writes it before training and deletes it when training
+// fails; only one Enforce per incident ever trains (a sanctioned incident
+// refuses a second), so a replace never discards a learned snapshot.
+func (db *DB) SaveEnforcedTokens(incidentID int64, tokens []string) error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	return db.Write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			"INSERT OR REPLACE INTO enforced_tokens(incident_id, tokens) VALUES(?,?)",
+			incidentID, strings.Join(tokens, tokenSep),
+		)
+		return err
+	})
+}
+
+// GetEnforcedTokens returns the tokens an Enforce press trained on the
+// incident. A missing row is not an error: Enforce was not pressed, trained
+// nothing, or a final decision has already used the snapshot.
+func (db *DB) GetEnforcedTokens(incidentID int64) ([]string, bool, error) {
+	var joined string
+	err := db.Read().QueryRow("SELECT tokens FROM enforced_tokens WHERE incident_id=?", incidentID).Scan(&joined)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if joined == "" {
+		return nil, false, nil
+	}
+	return strings.Split(joined, tokenSep), true, nil
+}
+
+// DeleteEnforcedTokens drops the Enforce snapshot once a final decision has
+// used it.
+func (db *DB) DeleteEnforcedTokens(incidentID int64) error {
+	return db.Write(func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM enforced_tokens WHERE incident_id=?", incidentID)
+		return err
+	})
+}

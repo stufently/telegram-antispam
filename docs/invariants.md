@@ -91,6 +91,13 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
   `Enforce` keeps the row too: it hands its claim back, and a later `False
   positive` needs the tokens to relabel the spam it trained. A promotion
   writes the edit's tokens only after its replacement card is registered.
+- `Enforce` also snapshots the tokens it TRAINED (`store.SaveEnforcedTokens`,
+  table `enforced_tokens`). The card's row is pruned after
+  `ops.incident_token_retention` and replaced by an edit, while the card can be
+  overturned at any time; without the snapshot a late `False positive` / `Lift`
+  left the Enforce spam in the corpus (0.27). The snapshot is NOT pruned: it
+  mirrors a sample the Bayes store has learned and stays until a final decision
+  (`False positive`, `Lift`, `Confirm spam`) has used it.
 - The stored `chats` row records where a chat STARTED; `chats.enforce` /
   `chats.force_dry_run` in config decide where it runs NOW, resolved after the
   fail-closed database read (`ChatsPolicy.DryRunFor`). `force_dry_run` wins every

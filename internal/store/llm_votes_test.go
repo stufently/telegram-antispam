@@ -40,3 +40,33 @@ func TestLLMVotesSurviveManualOverride(t *testing.T) {
 		t.Fatalf("overridden audit reason = %q, signals = %s", reason, raw)
 	}
 }
+
+// A replacement card (no sanction) carries fresh observations of the edited
+// text: the gibberish answer is replaced like the votes.
+func TestReplacementCardReplacesGibberishSignal(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	old := domain.Signal{Name: "jev_gibberish", Detail: "p=0.10 threshold=0.50"}
+	id, _, err := db.InsertPending(-100, 21, 7, 0, true, domain.Verdict{
+		Action: domain.ActionQuarantine, Reason: "llm_review", ReviewOnly: true,
+		Signals: []domain.Signal{{Name: "llm_review"}, old},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := domain.Signal{Name: "jev_gibberish", Detail: "p=0.90 threshold=0.50"}
+	if err := db.FinishManualOverride(id, domain.Verdict{Signals: []domain.Signal{{Name: "llm_review"}, fresh}}, false); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := db.Read().QueryRow("SELECT signals FROM audit WHERE incident_id=?", id).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var signals []domain.Signal
+	if err := json.Unmarshal([]byte(raw), &signals); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(signals, []domain.Signal{{Name: "llm_review"}, fresh}) {
+		t.Fatalf("audit signals = %s", raw)
+	}
+}

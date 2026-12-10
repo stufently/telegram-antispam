@@ -113,3 +113,36 @@ func TestJEVCriteriaValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestJEVGibberishShadowThreshold(t *testing.T) {
+	c, err := Parse([]byte(jevConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LLM.Providers[0].GibberishShadowThreshold != nil {
+		t.Fatal("gibberish question on by default")
+	}
+	c, err = Parse([]byte(jevConfig + "      gibberish_shadow_threshold: 0.5\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := c.LLM.Providers[0].GibberishShadowThreshold; g == nil || *g != 0.5 {
+		t.Fatalf("explicit threshold not preserved: %v", g)
+	}
+	for _, v := range []string{"0", "-0.1", "1.1", ".nan", ".inf"} {
+		if _, err := Parse([]byte(jevConfig + "      gibberish_shadow_threshold: " + v + "\n")); err == nil || !strings.Contains(err.Error(), "gibberish_shadow_threshold") {
+			t.Fatalf("%s: want validation error, got %v", v, err)
+		}
+	}
+	// A shadow JEV never votes, so its answers are not on the verdict path
+	// the label rides on.
+	shadowJEV := strings.ReplaceAll(jevConfig, "  providers:\n", "  providers:\n    - kind: anthropic\n      api_key: a\n      model: m\n") +
+		"      shadow: true\n      gibberish_shadow_threshold: 0.5\n"
+	if _, err := Parse([]byte(shadowJEV)); err == nil || !strings.Contains(err.Error(), "voting provider") {
+		t.Fatalf("shadow JEV accepted: %v", err)
+	}
+	other := strings.ReplaceAll(jevConfig, "kind: jev", "kind: anthropic") + "      model: test\n      gibberish_shadow_threshold: 0.5\n"
+	if _, err := Parse([]byte(other)); err == nil || !strings.Contains(err.Error(), "require") {
+		t.Fatalf("gibberish threshold accepted on anthropic: %v", err)
+	}
+}

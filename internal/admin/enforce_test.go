@@ -2,10 +2,12 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
 	"github.com/stufently/telegram-antispam/internal/incident"
@@ -575,4 +577,154 @@ type replyPort struct {
 func (p *replyPort) AnswerCallback(_ context.Context, _, text string) error {
 	p.text = text
 	return nil
+}
+
+// The 0.27 regression: Enforce taught spam, the retention prune then deleted
+// the card's tokens, and a False positive or Lift pressed afterwards found
+// nothing to withdraw — the spam Enforce taught stayed in the corpus. The
+// snapshot Enforce takes is not pruned, so both overturns still roll it back.
+// An edit that replaced the card's tokens after Enforce is covered too: the
+// overturn withdraws what Enforce learned, not the edited text.
+func TestOverturnAfterPruneRollsBackEnforceSpam(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		act    Action
+		edited bool
+		ham    int
+	}{
+		{"false positive after prune", ActFalsePositive, false, 1},
+		{"lift after prune", ActLiftNoLearn, false, 0},
+		{"false positive after edit and prune", ActFalsePositive, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			tokens := []string{"casino", "bonus"}
+			incidentID := reportedIncident(t, db, tokens)
+			f := fake.New()
+			h := NewHandler(f, db, map[int64]bool{7: true})
+			h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+				return true, true, db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute)
+			})
+			// The production trainer and untrainer (wiring.go), one scope.
+			h.SetTrainer(func(_ int64, label string, tokens []string) error {
+				from := map[string]string{"spam": "ham", "ham": "spam"}[label]
+				_, _, err := train.RelabelTokens(db, "global", from, label, "user", tokens)
+				return err
+			})
+			h.SetUntrainer(func(_ int64, label string, tokens []string) error {
+				_, err := train.ForgetTokens(db, "global", label, tokens)
+				return err
+			})
+			key := strconv.FormatInt(incidentID, 10)
+			if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			if spam, ham := bayesDocs(t, db); spam != 1 || ham != 0 {
+				t.Fatalf("after Enforce: spam docs=%d ham docs=%d, want 1/0", spam, ham)
+			}
+			if tc.edited {
+				if err := db.SaveIncidentTokens(incidentID, []string{"edited", "text"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Age the card's tokens past the retention and prune them.
+			if err := db.Write(func(tx *sql.Tx) error {
+				_, err := tx.Exec("UPDATE incident_tokens SET created_at = strftime('%s','now') - 172800 WHERE incident_id=?", incidentID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := db.PruneIncidentTokens(24 * time.Hour); err != nil || n != 1 {
+				t.Fatalf("prune: n=%d err=%v, want the card's row", n, err)
+			}
+			if _, ok, _ := db.GetIncidentTokens(incidentID); ok {
+				t.Fatal("precondition: the card's tokens survived the prune")
+			}
+			f2 := &replyPort{Fake: f}
+			h.port = f2
+			if err := h.Handle(context.Background(), Callback{ID: "c2", Data: encode(tc.act, key), PresserID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			if spam, ham := bayesDocs(t, db); spam != 0 || ham != tc.ham {
+				t.Fatalf("after overturn: spam docs=%d ham docs=%d, want 0/%d", spam, ham, tc.ham)
+			}
+			if got := tokenCount(t, db, "casino", "spam"); got != 0 {
+				t.Fatalf("Enforce's spam token still counted: %d", got)
+			}
+			if tc.ham == 1 {
+				if got := tokenCount(t, db, "casino", "ham"); got != 1 {
+					t.Fatalf("False positive did not learn the enforced message as ham: %d", got)
+				}
+			}
+			if !strings.Contains(f2.text, "Enforce spam forgotten") {
+				t.Fatalf("reply %q", f2.text)
+			}
+			if _, ok, err := db.GetEnforcedTokens(incidentID); err != nil || ok {
+				t.Fatalf("decided incident kept its Enforce snapshot: ok=%v err=%v", ok, err)
+			}
+		})
+	}
+}
+
+// Confirm spam after Enforce is final too: the snapshot goes with it.
+func TestConfirmAfterEnforceDropsSnapshot(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	incidentID := reportedIncident(t, db, []string{"casino", "bonus"})
+	f := fake.New()
+	h := NewHandler(f, db, map[int64]bool{7: true})
+	h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+		return true, true, db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute)
+	})
+	h.SetTrainer(func(_ int64, label string, tokens []string) error {
+		_, _, err := train.RelabelTokens(db, "global", "ham", label, "user", tokens)
+		return err
+	})
+	key := strconv.FormatInt(incidentID, 10)
+	if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetEnforcedTokens(incidentID); err != nil || !ok {
+		t.Fatalf("Enforce took no snapshot: ok=%v err=%v", ok, err)
+	}
+	if err := h.Handle(context.Background(), Callback{ID: "c2", Data: encode(ActConfirmSpam, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if spam, _ := bayesDocs(t, db); spam != 1 {
+		t.Fatalf("spam docs=%d, want 1", spam)
+	}
+	if _, ok, err := db.GetEnforcedTokens(incidentID); err != nil || ok {
+		t.Fatalf("confirmed incident kept its Enforce snapshot: ok=%v err=%v", ok, err)
+	}
+}
+
+func tokenCount(t *testing.T, db *store.DB, token, label string) int {
+	t.Helper()
+	var n int
+	if err := db.Read().QueryRow("SELECT COALESCE(SUM(count),0) FROM bayes_tokens WHERE scope='global' AND token=? AND label=?", token, label).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A failed Enforce training leaves no snapshot: nothing was learned, so a
+// later overturn must not withdraw a sample on its behalf.
+func TestEnforceTrainingFailureLeavesNoSnapshot(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	incidentID := reportedIncident(t, db, []string{"casino", "bonus"})
+	f := fake.New()
+	h := NewHandler(f, db, map[int64]bool{7: true})
+	h.SetEnforcer(func(_ context.Context, inc store.IncidentRow) (bool, bool, error) {
+		return true, true, db.MarkIncidentEnforced(inc.ID, domain.ActionDeleteMute)
+	})
+	h.SetTrainer(func(int64, string, []string) error { return errors.New("busy") })
+	key := strconv.FormatInt(incidentID, 10)
+	if err := h.Handle(context.Background(), Callback{ID: "c1", Data: encode(ActEnforce, key), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := db.GetEnforcedTokens(incidentID); err != nil || ok {
+		t.Fatalf("snapshot after failed training: ok=%v err=%v", ok, err)
+	}
 }

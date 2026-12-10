@@ -464,6 +464,13 @@ type LLMProvider struct {
 	CriteriaSpam      string                `yaml:"criteria_spam"`
 	CriteriaHam       string                `yaml:"criteria_ham"`
 	CriteriaOverrides map[int64]JEVCriteria `yaml:"criteria_overrides"`
+	// GibberishShadowThreshold, JEV only and only on a VOTING provider, adds
+	// a second question to the same call: is the message random keyboard
+	// mashing (umputun/tg-spam #468). It is a SHADOW: the answer is a label
+	// on the card and a signal in the audit, never a vote; the threshold only
+	// says which side of it the label reports. Unset means the question is
+	// not asked; when set it must be in (0, 1] (upstream measured 0.50).
+	GibberishShadowThreshold *float64 `yaml:"gibberish_shadow_threshold"`
 }
 
 // JEVCriteria is one chat's replacement for criteria_spam/criteria_ham.
@@ -1168,6 +1175,16 @@ func (c *Config) Validate() error {
 				if err := c.LLM.validateJEVCriteria(i); err != nil {
 					return err
 				}
+				if g := p.GibberishShadowThreshold; g != nil {
+					if math.IsNaN(*g) || math.IsInf(*g, 0) || *g <= 0 || *g > 1 {
+						return fmt.Errorf("llm.providers[%d].gibberish_shadow_threshold must be finite and in (0, 1]", i)
+					}
+					if p.Shadow {
+						return fmt.Errorf("llm.providers[%d].gibberish_shadow_threshold requires a voting provider (shadow: false)", i)
+					}
+				}
+			} else if p.GibberishShadowThreshold != nil {
+				return fmt.Errorf("llm.providers[%d]: gibberish_shadow_threshold requires kind jev", i)
 			} else if p.Threshold != nil || p.MaxSymbols != nil {
 				return fmt.Errorf("llm.providers[%d]: threshold and max_symbols require kind jev", i)
 			} else if p.CriteriaSpam != "" || p.CriteriaHam != "" || len(p.CriteriaOverrides) > 0 {

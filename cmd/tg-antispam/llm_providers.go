@@ -35,6 +35,7 @@ func llmProviders(cfg config.LLM) []llm.Provider {
 				Prompt: cfg.Prompt, Threshold: *pc.Threshold, MaxSymbols: *pc.MaxSymbols,
 				Criteria:          llm.JEVCriteria{Spam: pc.CriteriaSpam, Ham: pc.CriteriaHam},
 				CriteriaOverrides: jevCriteriaOverrides(pc.CriteriaOverrides),
+				Gibberish:         pc.GibberishShadowThreshold != nil,
 			})
 		}
 	}

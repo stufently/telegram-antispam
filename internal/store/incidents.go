@@ -273,12 +273,13 @@ WHERE id=?`,
 				return err
 			}
 		} else {
+			// The replacement card's fresh observations of the edited
+			// text replace the old ones in the audit.
 			for _, signal := range verdict.Signals {
-				if signal.Name == llmVotesSignal {
+				if signal.Name == llmVotesSignal || signal.Name == gibberishSignal {
 					if err := replaceAuditVotes(tx, id, signal); err != nil {
 						return err
 					}
-					break
 				}
 			}
 		}
@@ -287,18 +288,23 @@ WHERE id=?`,
 	})
 }
 
-const llmVotesSignal = "llm_votes"
+const (
+	llmVotesSignal  = "llm_votes"
+	gibberishSignal = "jev_gibberish"
+)
 
 // A moderator's verdict replaces the audit reasons but retains the media
-// shadow scores and individual LLM votes for evaluating those providers.
-var observationSignals = map[string]bool{"jev_image": true, llmVotesSignal: true}
+// shadow scores, the JEV gibberish shadow and individual LLM votes for
+// evaluating those providers.
+var observationSignals = map[string]bool{"jev_image": true, gibberishSignal: true, llmVotesSignal: true}
 
+// replaceAuditVotes replaces (or adds) the audit signal named like votes.
 func replaceAuditVotes(tx *sql.Tx, id int64, votes domain.Signal) error {
 	signals, err := readAuditSignals(tx, id)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(signals, func(s domain.Signal) bool { return s.Name == llmVotesSignal })
+	index := slices.IndexFunc(signals, func(s domain.Signal) bool { return s.Name == votes.Name })
 	if index == -1 {
 		signals = append(signals, votes)
 	} else {

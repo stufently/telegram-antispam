@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS incident_tokens (
 	created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
 	FOREIGN KEY(incident_id) REFERENCES incidents(id)
 );
+CREATE TABLE IF NOT EXISTS jev_gibberish (
+	chat_id    INTEGER NOT NULL,
+	message_id INTEGER NOT NULL,
+	score      REAL    NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+	PRIMARY KEY(chat_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS audit (
 	incident_id INTEGER NOT NULL,
 	action      TEXT    NOT NULL,
@@ -162,9 +169,51 @@ func (db *DB) Migrate() error {
 		// LATER from the admin chat has only this row — and without the rest
 		// of the ids it would delete one photo of a five-photo album and
 		// leave the other four standing. Empty means "just message_id".
-		return addColumnIfMissing(tx, "incidents", "message_ids",
-			"TEXT NOT NULL DEFAULT ''")
+		if err := addColumnIfMissing(tx, "incidents", "message_ids",
+			"TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		return migrateEnforcedTokens(tx)
 	})
+}
+
+// migrateEnforcedTokens creates the table holding the tokens an Enforce press
+// taught as spam (see SaveEnforcedTokens). On the run that creates it, it
+// copies the captured tokens of every incident an Enforce press recorded and
+// nobody has decided since (its token row is still there): those are the
+// tokens that press trained, and without the copy the next prune would leave
+// that spam impossible to withdraw. An incident already decided (fp, lift,
+// confirm — whose training failed and left its tokens) is skipped: no button
+// will use a snapshot there. The copy runs once, when the table is
+// new, so a stale token row cannot resurrect a snapshot a decision removed.
+// "incident"/"enf" are admin.decisionScope and admin.ActEnforce.
+func migrateEnforcedTokens(tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='enforced_tokens'",
+	).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`
+CREATE TABLE enforced_tokens (
+	incident_id INTEGER PRIMARY KEY,
+	tokens      TEXT    NOT NULL,
+	created_at  INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+	FOREIGN KEY(incident_id) REFERENCES incidents(id)
+)`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+INSERT OR IGNORE INTO enforced_tokens(incident_id, tokens)
+SELECT t.incident_id, t.tokens FROM incident_tokens t
+JOIN incidents i ON i.id = t.incident_id
+WHERE t.tokens != '' AND i.decision NOT IN ('fp', 'lift', 'confirm')
+AND CAST(t.incident_id AS TEXT) IN (
+	SELECT normalized_hash FROM samples WHERE scope = 'incident' AND label = 'enf')`)
+	return err
 }
 
 // addColumnIfMissing adds a column to table via ALTER TABLE if it is not

@@ -329,7 +329,12 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 			// re-pressing would only issue a second, pointless unban.
 			return "", err
 		}
+		// What an earlier Enforce press on this card taught is withdrawn by
+		// the tokens it trained on, which outlive the card's own tokens (the
+		// retention prune, an edit). Then the message is learned as ham.
+		forgot := h.forgetEnforcedSpam(inc)
 		trained := h.train(inc, "ham")
+		h.dropEnforcedTokens(inc.ID)
 		trust := ""
 		if h.trustThreshold > 0 && inc.SenderChatID == 0 && inc.UserID != 0 {
 			granted, err := h.db.GrantTrustAfterFalsePositive(inc.ID, inc.ChatID, inc.UserID, h.trustThreshold)
@@ -341,7 +346,7 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 				trust = "author trusted in this chat"
 			}
 		}
-		return joinReply("marked false positive", lifted, trained, trust), nil
+		return joinReply("marked false positive", lifted, forgot, trained, trust), nil
 
 	case ActConfirmSpam:
 		res, err := RecordConfirmation(h.db, inc, "user", h.trainer)
@@ -367,6 +372,7 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 		}
 		forgot := h.forgetEnforcedSpam(inc)
 		h.dropTokens(inc.ID)
+		h.dropEnforcedTokens(inc.ID)
 		return joinReply("lifted (not learned)", lifted, forgot), nil
 
 	case ActEnforce:
@@ -421,8 +427,9 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 			return "", err
 		}
 		// Enforce hands its claim back, so the card can still be overturned.
-		// Keep the tokens: a later False positive needs them to relabel this
-		// spam sample as ham instead of leaving it learned.
+		// Keep the tokens, and snapshot what was learned: a later False
+		// positive or Lift needs them to withdraw this spam sample, also after
+		// the card's tokens are pruned or replaced by an edit.
 		phrase, _, _ := learnIncident(h.db, inc, "spam", h.trainer, true)
 		return joinReply(enforceReply(sanctioned, deleted), "", phrase), nil
 
@@ -607,15 +614,37 @@ func learnIncident(db *store.DB, inc store.IncidentRow, label string, trainer fu
 		return "not trained", false, fmt.Errorf("read incident tokens: %w", err)
 	}
 	if !ok {
+		// The card's tokens are gone (pruned) but an Enforce press kept
+		// what it learned: that is still the message this card is about.
+		tokens, ok, err = db.GetEnforcedTokens(inc.ID)
+		if err != nil {
+			return "not trained", false, fmt.Errorf("read enforced tokens: %w", err)
+		}
+	}
+	if !ok {
 		return "not trained", false, nil
+	}
+	// The decision does not end the review (Enforce): snapshot what is
+	// learned, so an overturn can withdraw it after a prune. Written BEFORE
+	// training, so a crash in between cannot leave learned spam without it.
+	snapshot := ""
+	if keep {
+		if err := db.SaveEnforcedTokens(inc.ID, tokens); err != nil {
+			log.Printf("incident %d: saving enforced tokens: %v", inc.ID, err)
+			snapshot = " (no undo snapshot)"
+		}
 	}
 	if err := trainer(inc.ChatID, label, tokens); err != nil {
 		// The tokens are deliberately KEPT: a failed attempt must stay
 		// retryable, and dropping them would make the loss permanent.
+		// Nothing was learned, so there is nothing for a snapshot to undo.
+		if keep && snapshot == "" {
+			_ = db.DeleteEnforcedTokens(inc.ID)
+		}
 		return "not trained", false, fmt.Errorf("train: %w", err)
 	}
 	if keep {
-		return "trained " + label, true, nil
+		return "trained " + label + snapshot, true, nil
 	}
 	// Errors are ignored: the periodic prune is the backstop, and failing a
 	// decision over bookkeeping would be worse than a stale row.
@@ -646,6 +675,11 @@ func RecordConfirmation(db *store.DB, inc store.IncidentRow, origin string, trai
 		return Confirmation{}, err
 	}
 	phrase, trained, trainErr := trainIncident(db, inc, "spam", trainer)
+	if trainErr == nil {
+		// The decision is final and has used the Enforce snapshot, if any.
+		// A failed train keeps it, like the tokens, for the retry.
+		_ = db.DeleteEnforcedTokens(inc.ID)
+	}
 	return Confirmation{Reply: phrase, Trained: trained, TrainErr: trainErr}, nil
 }
 
@@ -659,8 +693,9 @@ type Confirmation struct {
 }
 
 // forgetEnforcedSpam removes the spam sample an Enforce press trained on
-// this incident, and reports it for the reply. Enforce keeps the tokens for
-// exactly this (and for False positive). Best-effort, like training.
+// this incident, and reports it for the reply. Enforce snapshots the tokens
+// it trained for exactly this (Lift and False positive). Best-effort, like
+// training.
 func (h *Handler) forgetEnforcedSpam(inc store.IncidentRow) string {
 	if h.untrainer == nil {
 		return ""
@@ -673,7 +708,12 @@ func (h *Handler) forgetEnforcedSpam(inc store.IncidentRow) string {
 	if !enforced {
 		return ""
 	}
-	tokens, ok, err := h.db.GetIncidentTokens(inc.ID)
+	// The snapshot Enforce took is what it trained. Incidents enforced
+	// before snapshots existed fall back to the card's tokens.
+	tokens, ok, err := h.db.GetEnforcedTokens(inc.ID)
+	if err == nil && !ok {
+		tokens, ok, err = h.db.GetIncidentTokens(inc.ID)
+	}
 	if err != nil || !ok {
 		if err != nil {
 			log.Printf("incident %d: reading tokens to forget: %v", inc.ID, err)
@@ -692,6 +732,12 @@ func (h *Handler) forgetEnforcedSpam(inc store.IncidentRow) string {
 // failing an admin action over bookkeeping would be worse than a stale row.
 func (h *Handler) dropTokens(incidentID int64) {
 	_ = h.db.DeleteIncidentTokens(incidentID)
+}
+
+// dropEnforcedTokens deletes the Enforce snapshot once a final decision has
+// used it. Errors are ignored for the same reason as dropTokens.
+func (h *Handler) dropEnforcedTokens(incidentID int64) {
+	_ = h.db.DeleteEnforcedTokens(incidentID)
 }
 
 // deleteEvidence removes the copies the bot posted to the admin chat and
