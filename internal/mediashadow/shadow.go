@@ -1,5 +1,8 @@
 // Package mediashadow labels the admin card of a captionless photo with what
-// an image classifier (JEV) sees in the picture.
+// an image classifier (JEV) sees in the picture. "Captionless" is the
+// media_caption_min_len stage's meaning: no caption OR one shorter than that
+// many characters; the caption length is recorded so the two can be told
+// apart when the scores are compared with the moderators' decisions.
 //
 // It is a SHADOW: the verdict is already decided (review only, nothing
 // applied) when it runs, and its answer only adds a line to the card and a
@@ -17,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stufently/telegram-antispam/internal/domain"
 )
@@ -72,7 +76,7 @@ func (s *Shadow) Label(ctx context.Context, m domain.Message, v domain.Verdict) 
 		return domain.Signal{}, false
 	}
 	s.count("ok")
-	sig := domain.Signal{Name: SignalName, Detail: FormatDetail(scores)}
+	sig := domain.Signal{Name: SignalName, Detail: FormatDetail(scores) + captionField(utf8.RuneCountInString(m.Text))}
 	log.Printf("chat=%d msg=%d: media shadow %s ms=%d (label only, no effect)",
 		m.ChatID, m.MessageID, sig.Detail, time.Since(start).Milliseconds())
 	return sig, true
@@ -98,7 +102,9 @@ func (s *Shadow) count(result string) {
 
 // Eligible reports whether the shadow applies: a review-only verdict raised
 // for captionless media, on a message that carries a photo. Stickers, videos
-// and documents stay out — the classifier is asked about photos only.
+// and documents stay out — the classifier is asked about photos only. A photo
+// with a SHORT caption is eligible too: the stage raises captionless_media for
+// any caption under media_caption_min_len, so the threshold lives there.
 func Eligible(m domain.Message, v domain.Verdict) bool {
 	return v.ReviewOnly && v.Reason == "captionless_media" &&
 		m.PhotoFileID != "" && slices.Contains(m.MediaKinds, "photo")
@@ -110,6 +116,34 @@ func FormatDetail(s Scores) string {
 	return fmt.Sprintf("promo=%.2f contact=%.2f ordinary=%.2f", s.Promo, s.Contact, s.Ordinary)
 }
 
+// captionKey carries the caption's length in runes (0 = no caption). It
+// travels in the jev_image detail itself rather than being read off the
+// captionless_media signal, because a /spam override replaces the audit
+// signals and keeps only jev_image.
+const captionKey = "caption"
+
+func captionField(n int) string {
+	return fmt.Sprintf(" %s=%d", captionKey, n)
+}
+
+// ParseCaption returns the caption length recorded in a detail, or false for
+// a detail written before it was recorded (or a malformed one).
+func ParseCaption(detail string) (int, bool) {
+	n, found := 0, false
+	for _, field := range strings.Fields(detail) {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok || k != captionKey {
+			continue
+		}
+		c, err := strconv.Atoi(v)
+		if err != nil || c < 0 || found {
+			return 0, false
+		}
+		n, found = c, true
+	}
+	return n, found
+}
+
 // ParseDetail reverses FormatDetail.
 func ParseDetail(detail string) (Scores, bool) {
 	var s Scores
@@ -118,6 +152,10 @@ func ParseDetail(detail string) (Scores, bool) {
 		k, v, ok := strings.Cut(field, "=")
 		if !ok {
 			return Scores{}, false
+		}
+		if k == captionKey {
+			// A count, not a probability: validated by ParseCaption.
+			continue
 		}
 		p, err := strconv.ParseFloat(v, 64)
 		if err != nil || p < 0 || p > 1 {

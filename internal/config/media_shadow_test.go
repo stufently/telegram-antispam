@@ -44,13 +44,31 @@ func TestMediaShadowDefaultsAndEnvironmentKey(t *testing.T) {
 func TestMediaShadowValidation(t *testing.T) {
 	t.Setenv("JEV_TOKEN", "")
 	for name, cfg := range map[string]string{
-		"timeout too long": mediaShadowConfig + "    timeout: 31s\n",
-		"negative timeout": mediaShadowConfig + "    timeout: -1s\n",
-		"no caption stage": strings.Replace(mediaShadowConfig, "media_caption_min_len: 20", "media_caption_min_len: 0", 1),
+		"timeout too long":       mediaShadowConfig + "    timeout: 31s\n",
+		"negative timeout":       mediaShadowConfig + "    timeout: -1s\n",
+		"negative caption stage": strings.Replace(mediaShadowConfig, "media_caption_min_len: 20", "media_caption_min_len: -1", 1),
 	} {
 		if _, err := Parse([]byte(cfg)); err == nil || !strings.Contains(err.Error(), "media_shadow") {
 			t.Fatalf("%s: want media_shadow error, got %v", name, err)
 		}
+	}
+	// Unset (or 0) caption threshold with the shadow on: the default 20.
+	for _, cfg := range []string{
+		strings.Replace(mediaShadowConfig, "media_caption_min_len: 20", "media_caption_min_len: 0", 1),
+		strings.Replace(mediaShadowConfig, "  media_caption_min_len: 20\n", "", 1),
+	} {
+		c, err := Parse([]byte(cfg))
+		if err != nil || c.Detection.MediaCaptionMinLen != 20 {
+			t.Fatalf("default threshold: %v %+v", err, c)
+		}
+	}
+	// An explicit threshold is kept, and the shadow off leaves the stage off.
+	if c, err := Parse([]byte(strings.Replace(mediaShadowConfig, "media_caption_min_len: 20", "media_caption_min_len: 10", 1))); err != nil || c.Detection.MediaCaptionMinLen != 10 {
+		t.Fatalf("explicit threshold: %v", err)
+	}
+	off := strings.Replace(strings.Replace(mediaShadowConfig, "  media_caption_min_len: 20\n", "", 1), "enabled: true", "enabled: false", 1)
+	if c, err := Parse([]byte(off)); err != nil || c.Detection.MediaCaptionMinLen != 0 {
+		t.Fatalf("stage turned on without the shadow: %v %+v", err, c)
 	}
 	// 30s is the inclusive ceiling.
 	if _, err := Parse([]byte(mediaShadowConfig + "    timeout: 30s\n")); err != nil {

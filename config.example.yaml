@@ -255,7 +255,9 @@ detection:
   review_keyboard: false
 
   # Label the review card of a captionless PHOTO (the media_caption_min_len
-  # stage above) with what TypeSafe's JEV image classifier sees in it:
+  # stage above: no caption or one shorter than media_caption_min_len, which
+  # is therefore also this shadow's threshold; the caption length is stored
+  # with the scores) with what TypeSafe's JEV image classifier sees in it:
   # "JEV photo (shadow, no effect): ad 0.97 · contact 0.88 · ordinary 0.03".
   # Label only: the verdict stays review-only and nobody is sanctioned on it;
   # a download error, timeout, API refusal or missing key leaves the card as
@@ -263,7 +265,7 @@ detection:
   # row, and `tg-antispam jev-report` compares them with the moderators'
   # buttons. Off by default: members' pictures go to an external service
   # (TypeSafe calls image input "dreamer-ready", i.e. not production-grade).
-  # Requires media_caption_min_len > 0.
+  # With media_caption_min_len unset (0), enabling this sets it to 20.
   media_shadow:
     enabled: false
     # Env JEV_TOKEN overrides it (the same variable as the JEV LLM provider).

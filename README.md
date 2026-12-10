@@ -392,7 +392,9 @@ image built from this change when using these settings.
 
 `detection.media_shadow` labels the review card of a captionless photo (the
 `media_caption_min_len` stage, which no text detector can read) with what JEV sees
-in the picture:
+in the picture. "Captionless" means what the stage means: no caption, or one
+shorter than `media_caption_min_len` characters, so that value is also the
+shadow's threshold (left at 0, enabling the shadow sets it to 20):
 
 ```yaml
 detection:
@@ -406,7 +408,8 @@ The largest photo size is downloaded, shrunk or padded into JEV's 280–1568 px
 bounds and sent with three questions: advertising or earnings offer, a contact /
 link / QR code, and the paired control "ordinary picture". The card gets
 `JEV photo (shadow, no effect): ad 0.97 · contact 0.88 · ordinary 0.03`, and the
-same numbers are stored as the `jev_image` signal of the incident's audit row.
+same numbers are stored as the `jev_image` signal of the incident's audit row,
+together with the caption length (`caption=N` in runes, 0 for none).
 It is a label only: the verdict stays review-only and nobody is sanctioned on it.
 Any failure (download, timeout, API refusal, no key) leaves the card as it would
 have been; `tg_antispam_media_shadow_total{result=ok|failed}` counts attempts.
@@ -419,8 +422,9 @@ message that gets no card. An album is judged on one part, as everywhere else; w
 that part is not a photo, the card carries no label.
 
 `tg-antispam jev-report [-days 14] [-threshold 0.9]` prints every labelled card
-(incident, chat and message ids, the three scores, the moderators' decision) and
-how the scores line up with the buttons: `enf`/`confirm` count as spam, `fp`/`lift`
+(incident, chat and message ids, the three scores, the caption length, the
+moderators' decision) and how the scores line up with the buttons, also split by
+caption: none, short, or not recorded (cards labelled before v0.29.0): `enf`/`confirm` count as spam, `fp`/`lift`
 as not spam. It reads the database only and prints no message text.
 
 ### JEV gibberish shadow
