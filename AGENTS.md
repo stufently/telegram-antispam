@@ -124,8 +124,10 @@ Privacy and persisted data:
 
 - Do not store raw message text unless the privacy design is intentionally
   changed and documented. The one exception: incidents persist normalized
-  TOKENS (`store.SaveIncidentTokens`), deleted on review and pruned; never
-  widen to raw text, links, or media ids.
+  TOKENS (`store.SaveIncidentTokens`), deleted on review and pruned, and an
+  Enforce press snapshots the tokens it trained (`store.SaveEnforcedTokens`),
+  not pruned, deleted by the final decision; never widen to raw text, links,
+  or media ids.
 - Attachments retain only a VALIDATED extension (ASCII, at least one letter,
   max 12 chars) and MIME type (top-level type in the IANA registry, components
   max 64 chars); never the filename. Checks live in the adapter. Widen only

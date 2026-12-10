@@ -8,6 +8,15 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Fixed
+
+- **False positive** and **Lift (no learn)** after **Enforce** withdraw the
+  spam Enforce trained also when the card's tokens are gone: pruned after
+  `ops.incident_token_retention` or replaced by an edit. Enforce now keeps a
+  snapshot of the tokens it trained (table `enforced_tokens`, not pruned,
+  deleted by the final decision); on upgrade it is filled for incidents
+  enforced and not yet decided whose tokens are still stored.
+
 ## [0.27.3] - 2026-12-06
 
 ### Changed
