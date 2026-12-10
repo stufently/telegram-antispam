@@ -60,7 +60,7 @@ func TestLabelReturnsTheScoresAsASignal(t *testing.T) {
 	f := &stubFetch{data: jpegOf(t, 400, 300)}
 	j := &stubJEV{s: Scores{Promo: .97, Contact: .5, Ordinary: .031}}
 	sig, ok := newShadow(t, f, j, &counts).Label(context.Background(), photoMsg(), reviewVerdict())
-	if !ok || sig.Name != "jev_image" || sig.Detail != "promo=0.97 contact=0.50 ordinary=0.03" {
+	if !ok || sig.Name != "jev_image" || sig.Detail != "promo=0.97 contact=0.50 ordinary=0.03 caption=0" {
 		t.Fatalf("sig=%+v ok=%v", sig, ok)
 	}
 	if f.got != "AgAD-big" || j.format != "jpeg" || len(counts) != 1 || counts[0] != "ok" {
@@ -135,8 +135,43 @@ func TestDetailRoundTripAndRejects(t *testing.T) {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
+	withCaption := "promo=0.97 contact=0.12 ordinary=0.04 caption=19"
+	if got, ok := ParseDetail(withCaption); !ok || got != (Scores{Promo: .97, Contact: .12, Ordinary: .04}) {
+		t.Fatalf("caption broke the scores: %+v %v", got, ok)
+	}
+	if line, ok := CardLine(withCaption); !ok ||
+		line != "JEV photo (shadow, no effect): ad 0.97 · contact 0.12 · ordinary 0.04" {
+		t.Fatalf("caption changed the card line: %q", line)
+	}
 	if line, ok := CardLine("promo=0.97 contact=0.12 ordinary=0.04"); !ok ||
 		line != "JEV photo (shadow, no effect): ad 0.97 · contact 0.12 · ordinary 0.04" {
 		t.Fatalf("card line %q", line)
+	}
+}
+
+func TestLabelRecordsTheShortCaptionLength(t *testing.T) {
+	var counts []string
+	m := photoMsg()
+	m.Text = "звоните 0812345678" // 18 runes, 30 bytes
+	sig, ok := newShadow(t, &stubFetch{data: jpegOf(t, 300, 300)}, &stubJEV{s: Scores{Promo: .5}}, &counts).Label(context.Background(), m, reviewVerdict())
+	if !ok || sig.Detail != "promo=0.50 contact=0.00 ordinary=0.00 caption=18" {
+		t.Fatalf("sig=%+v ok=%v", sig, ok)
+	}
+}
+
+func TestParseCaption(t *testing.T) {
+	for detail, want := range map[string]int{
+		"promo=0.1 contact=0.1 ordinary=0.1 caption=0":  0,
+		"promo=0.1 contact=0.1 ordinary=0.1 caption=19": 19,
+		"caption=7 promo=0.1":                           7,
+	} {
+		if got, ok := ParseCaption(detail); !ok || got != want {
+			t.Fatalf("%q -> %d %v, want %d", detail, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"promo=0.1 contact=0.1 ordinary=0.1", "caption=-1", "caption=x", "caption=1 caption=2", ""} {
+		if _, ok := ParseCaption(bad); ok {
+			t.Fatalf("accepted %q", bad)
+		}
 	}
 }

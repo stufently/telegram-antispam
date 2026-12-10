@@ -299,8 +299,9 @@ type Detection struct {
 	ReviewKeyboard bool `yaml:"review_keyboard"`
 
 	// MediaShadow labels the review card of a captionless PHOTO (the
-	// media_caption_min_len stage) with JEV's reading of the picture. It
-	// never changes a verdict; see MediaShadow.
+	// media_caption_min_len stage: no caption or a shorter one, so that
+	// value is the shadow's threshold too) with JEV's reading of the
+	// picture. It never changes a verdict; see MediaShadow.
 	MediaShadow MediaShadow `yaml:"media_shadow"`
 
 	// DeleteJoinMessages and DeleteLeaveMessages remove Telegram's own
@@ -409,6 +410,11 @@ type Ops struct {
 
 // DefaultIncidentTokenRetention is the ops.incident_token_retention default.
 const DefaultIncidentTokenRetention = 90 * 24 * time.Hour
+
+// DefaultMediaShadowCaptionMinLen is detection.media_caption_min_len when
+// media_shadow is enabled and the threshold is left unset (0): photos with
+// no caption or one shorter than 20 characters are raised and labelled.
+const DefaultMediaShadowCaptionMinLen = 20
 
 // MediaShadow configures the image shadow of the captionless-media stage:
 // the photo is downloaded, sent to TypeSafe's JEV with image questions
@@ -803,6 +809,13 @@ func Parse(b []byte) (*Config, error) {
 // nil, so an explicit empty list ([]) is preserved rather than
 // re-defaulted (see Detection doc).
 func (c *Config) applyDetectionDefaults() {
+	// The media shadow labels what the captionless-media stage raises, so
+	// the stage's threshold is the shadow's threshold too. Enabling the
+	// shadow without setting it turns the stage on at the default instead
+	// of leaving a configuration that does nothing.
+	if c.Detection.MediaShadow.Enabled && c.Detection.MediaCaptionMinLen == 0 {
+		c.Detection.MediaCaptionMinLen = DefaultMediaShadowCaptionMinLen
+	}
 	if c.Detection.MediaShadow.Model == "" {
 		c.Detection.MediaShadow.Model = "jev-latest"
 	}
@@ -1107,8 +1120,8 @@ func (c *Config) Validate() error {
 	}
 	// The shadow only ever sees what the captionless-media stage raises, so
 	// enabling it without that stage is a configuration that does nothing.
-	if c.Detection.MediaShadow.Enabled && c.Detection.MediaCaptionMinLen <= 0 {
-		return fmt.Errorf("detection.media_shadow.enabled requires detection.media_caption_min_len > 0")
+	if c.Detection.MediaShadow.Enabled && c.Detection.MediaCaptionMinLen < 0 {
+		return fmt.Errorf("detection.media_shadow.enabled requires detection.media_caption_min_len >= 0 (0 = default %d)", DefaultMediaShadowCaptionMinLen)
 	}
 	switch c.Detection.FakeAdminNameMatch {
 	case "", FakeAdminNameMatchReview, FakeAdminNameMatchSanction:

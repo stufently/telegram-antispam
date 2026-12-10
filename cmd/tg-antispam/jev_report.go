@@ -108,12 +108,15 @@ func (t *jevTally) add(class string) {
 
 func writeJEVReport(out io.Writer, rows []store.SignalIncident, days int, cut float64) {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "incident\tcreated_utc\tchat\tmsg\tpromo\tcontact\tordinary\tdecision")
+	_, _ = fmt.Fprintln(tw, "incident\tcreated_utc\tchat\tmsg\tpromo\tcontact\tordinary\tcaption\tdecision")
 	var high, mid, low jevTally
 	// A row is "ad" when promo OR contact clears the cut: a bare phone
 	// number on a picture is the flyer's whole point even when the model
 	// hesitates about calling it an advertisement.
 	var adHigh jevTally
+	// Caption shape: none, short (under media_caption_min_len, which is what
+	// raised the card) or not recorded (labelled before v0.29.0).
+	var noCaption, shortCaption, unknownCaption jevTally
 	parsed := 0
 	for _, r := range rows {
 		s, ok := mediashadow.ParseDetail(r.Detail)
@@ -126,9 +129,20 @@ func writeJEVReport(out io.Writer, rows []store.SignalIncident, days int, cut fl
 		if decision == "" {
 			decision = "-"
 		}
-		_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%.2f\t%.2f\t%.2f\t%s\n", r.ID,
+		caption := "-"
+		switch n, ok := mediashadow.ParseCaption(r.Detail); {
+		case !ok:
+			unknownCaption.add(class)
+		case n == 0:
+			caption = "0"
+			noCaption.add(class)
+		default:
+			caption = fmt.Sprint(n)
+			shortCaption.add(class)
+		}
+		_, _ = fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%.2f\t%.2f\t%.2f\t%s\t%s\n", r.ID,
 			time.Unix(r.CreatedAt, 0).UTC().Format("2006-01-02 15:04"), r.ChatID, r.MessageID,
-			s.Promo, s.Contact, s.Ordinary, decision)
+			s.Promo, s.Contact, s.Ordinary, caption, decision)
 		switch {
 		case s.Promo >= cut:
 			high.add(class)
@@ -153,6 +167,9 @@ func writeJEVReport(out io.Writer, rows []store.SignalIncident, days int, cut fl
 		{fmt.Sprintf("0.30 <= promo < %.2f", cut), mid},
 		{"promo < 0.30", low},
 		{fmt.Sprintf("promo or contact >= %.2f", cut), adHigh},
+		{"caption none", noCaption},
+		{"caption short", shortCaption},
+		{"caption not recorded", unknownCaption},
 	} {
 		_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\n", b.name, b.t.spam, b.t.ham, b.t.undecided, b.t.other)
 	}

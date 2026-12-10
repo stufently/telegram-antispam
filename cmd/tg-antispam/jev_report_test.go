@@ -34,13 +34,15 @@ func TestJEVReportComparesScoresWithDecisions(t *testing.T) {
 			}
 		}
 	}
-	add(1, "promo=0.97 contact=0.95 ordinary=0.02", "enf")     // high, spam
-	add(2, "promo=0.95 contact=0.10 ordinary=0.10", "confirm") // high, spam
-	add(3, "promo=0.92 contact=0.20 ordinary=0.30", "fp")      // high, ham
-	add(4, "promo=0.30 contact=0.10 ordinary=0.50", "")        // mid (boundary), undecided
-	add(5, "promo=0.05 contact=0.93 ordinary=0.90", "enf")     // low, spam (missed by promo, caught by contact)
-	add(6, "promo=0.02 contact=0.01 ordinary=0.97", "lift")    // low, ham
-	add(7, "garbage", "enf")                                   // unparsable: skipped
+	add(1, "promo=0.97 contact=0.95 ordinary=0.02", "enf")             // high, spam
+	add(2, "promo=0.95 contact=0.10 ordinary=0.10", "confirm")         // high, spam
+	add(3, "promo=0.92 contact=0.20 ordinary=0.30", "fp")              // high, ham
+	add(4, "promo=0.30 contact=0.10 ordinary=0.50", "")                // mid (boundary), undecided
+	add(5, "promo=0.05 contact=0.93 ordinary=0.90", "enf")             // low, spam (missed by promo, caught by contact)
+	add(6, "promo=0.02 contact=0.01 ordinary=0.97", "lift")            // low, ham
+	add(7, "garbage", "enf")                                           // unparsable: skipped
+	add(10, "promo=0.96 contact=0.20 ordinary=0.05 caption=0", "fp")   // high, ham, no caption
+	add(11, "promo=0.10 contact=0.10 ordinary=0.90 caption=12", "enf") // low, spam, short caption
 	// A review card enforced through /spam: the audit verdict is replaced,
 	// the claim released (decision ''), the row flipped to live and acted.
 	// It must still be reported, and as spam.
@@ -65,23 +67,53 @@ func TestJEVReportComparesScoresWithDecisions(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"7 labelled photo card(s) in the last 14 day(s)",
-		"agreement (promo >= 0.90, decided): 3/4 = 75%",
-		"missed (promo < 0.30 but moderators said spam): 1 of 2 decided",
+		"9 labelled photo card(s) in the last 14 day(s)",
+		"agreement (promo >= 0.90, decided): 3/5 = 60%",
+		"missed (promo < 0.30 but moderators said spam): 2 of 3 decided",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}
 	}
 	for bucket, counts := range map[string]string{
-		"promo >= 0.90":            "3  1  0  0",
+		"promo >= 0.90":            "3  2  0  0",
 		"0.30 <= promo < 0.90":     "0  0  1  0",
-		"promo < 0.30":             "1  1  0  0",
-		"promo or contact >= 0.90": "4  1  0  0",
+		"promo < 0.30":             "2  1  0  0",
+		"promo or contact >= 0.90": "4  2  0  0",
+		"caption none":             "0  1  0  0",
+		"caption short":            "1  0  0  0",
+		"caption not recorded":     "4  2  1  0",
 	} {
 		if !containsRow(got, bucket, counts) {
 			t.Fatalf("bucket %q want %q in:\n%s", bucket, counts, got)
 		}
+	}
+	checked := 0
+	for _, line := range strings.Split(got, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		var wantCaption string
+		switch {
+		case f[0] == "incident":
+			wantCaption = "caption"
+		case len(f) == 10 && f[4] == "11":
+			wantCaption = "12"
+		case len(f) == 10 && f[4] == "10":
+			wantCaption = "0"
+		case len(f) == 10 && f[4] == "1":
+			wantCaption = "-"
+		default:
+			continue
+		}
+		if c := f[len(f)-2]; c != wantCaption {
+			t.Fatalf("caption column %q, want %q in line %q", c, wantCaption, line)
+		}
+		checked++
+	}
+	if checked != 4 {
+		t.Fatalf("caption column checked on %d lines (header + 3 rows expected) in:\n%s", checked, got)
 	}
 	if strings.Contains(got, "garbage") {
 		t.Fatal("unparsable detail printed")

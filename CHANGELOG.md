@@ -8,6 +8,21 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Changed
+
+- JEV photo shadow: the `jev_image` audit detail now records the caption
+  length (`caption=N`, runes; 0 = no caption). The shadow already covered
+  photos whose caption is shorter than `media_caption_min_len`, since that
+  stage raises the review card; the length now tells them apart from
+  captionless ones. `tg-antispam jev-report` prints a `caption` column (`-`
+  for cards labelled before this release) and `caption none / short / not
+  recorded` buckets. The card line and the verdict are unchanged. Rolling
+  back to 0.28.x leaves cards with a caption of 2+ characters out of that
+  version's `jev-report` (its parser reads `caption=N` as a probability).
+- `detection.media_shadow.enabled` with `media_caption_min_len` unset (0) now
+  turns the captionless-media stage on at 20 characters instead of failing
+  validation; an explicit value is kept, a negative one is still rejected.
+
 ## [0.28.0] - 2026-12-10
 
 ### Added
