@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -621,12 +622,64 @@ func TestCASCheckLateAnswerKeepsPause(t *testing.T) {
 	p.assert(t, 2, map[string]int{"endpoint_unavailable": 1, "listed": 1, "breaker_open": 1})
 }
 
-func TestCASCheckErrorHasNoUserID(t *testing.T) {
-	c, _ := newCASTest(t, CASConfig{Timeout: 50 * time.Millisecond}, func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+// A request older than a whole pause and recovery must not suspend CAS again.
+func TestCASCheckLateFailureAfterRecovery(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var down atomic.Bool
+	down.Store(true)
+	c, p := newCASTest(t, CASConfig{Burst: 100, Timeout: 5 * time.Second}, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("user_id") == "1" {
+			close(entered)
+			<-release
+			w.WriteHeader(404)
+			return
+		}
+		if down.Load() {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
-	if _, err := c.check(424242); err == nil || strings.Contains(err.Error(), "424242") {
-		t.Fatalf("timeout error = %v, want one without the user ID", err)
+	var clock atomic.Int64
+	c.Now = func() time.Time { return time.Unix(1700000000, clock.Load()) }
+	late := make(chan bool, 1)
+	go func() { late <- c.Listed(1) }()
+	<-entered
+	_ = c.Listed(2)
+	clock.Store(int64(casEndpointPause))
+	down.Store(false)
+	if !c.Listed(2) {
+		t.Fatal("probe did not recover")
+	}
+	close(release)
+	if <-late {
+		t.Fatal("late 404 returned listed")
+	}
+	if !c.Listed(3) {
+		t.Fatal("late 404 suspended a recovered endpoint")
+	}
+	p.assert(t, 4, map[string]int{"endpoint_unavailable": 2, "listed": 2})
+}
+
+func TestCASCheckErrorHasNoUserID(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"timeout": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
+		"echoed request": func(w http.ResponseWriter, r *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.WriteString(conn, r.URL.String()+"\r\n\r\n")
+			_ = conn.Close()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newCASTest(t, CASConfig{Timeout: 100 * time.Millisecond}, handler)
+			if _, err := c.check(424242); err == nil || strings.Contains(err.Error(), "424242") {
+				t.Fatalf("error = %v, want one without the user ID", err)
+			}
+		})
 	}
 }
 

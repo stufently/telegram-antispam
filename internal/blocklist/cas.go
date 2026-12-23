@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,6 +84,7 @@ type CASChecker struct {
 	errors    int
 	openUntil time.Time
 	probing   bool // the one request allowed after a pause is in flight
+	epoch     int  // changes when a pause begins, is renewed or ends
 	// endpointReason is the last logged reason for an endpoint pause.
 	endpointReason string
 }
@@ -164,6 +166,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 	// An expired pause is still set until its probe is answered.
 	probe := !c.openUntil.IsZero()
 	c.probing = probe
+	epoch := c.epoch
 	c.mu.Unlock()
 
 	listed, err := c.check(userID)
@@ -172,8 +175,8 @@ func (c *CASChecker) Listed(userID int64) bool {
 	if probe {
 		c.probing = false
 	}
-	// A request sent before the pause began says nothing about its end.
-	stale := !probe && !c.openUntil.IsZero()
+	// A request sent before the last pause change says nothing about the state now.
+	stale := epoch != c.epoch
 	var unavailable casEndpointError
 	if errors.As(err, &unavailable) {
 		// Not an outage that a retry in a minute could fix, so pause at once.
@@ -181,6 +184,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 		if !stale {
 			c.errors = casBreakerErrors
 			c.openUntil = now.Add(casEndpointPause)
+			c.epoch++
 			if reason := err.Error(); reason != c.endpointReason {
 				c.endpointReason = reason
 				log.Printf("CAS check suspended, probing every %s: %s", casEndpointPause, reason)
@@ -197,6 +201,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 			c.errors++
 			if c.errors >= casBreakerErrors {
 				c.openUntil = now.Add(casBreakerPause)
+				c.epoch++
 				log.Printf("CAS check breaker opened for %s: %v", casBreakerPause, err)
 			}
 		}
@@ -210,6 +215,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 	if probe {
 		log.Printf("CAS check recovered; breaker closed")
 		c.openUntil = time.Time{}
+		c.epoch++
 		c.endpointReason = ""
 	}
 	ttl, result := c.cfg.NegativeTTL, "clean"
@@ -254,7 +260,9 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 	}
 	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return false, err
+		// A malformed reply is quoted in the error and may echo the request.
+		id := strconv.FormatInt(userID, 10)
+		return false, errors.New(strings.ReplaceAll(err.Error(), id, "<user>"))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized {
