@@ -36,6 +36,7 @@ detection · Kubernetes / Helm · Docker · Prometheus · tg-spam alternative ·
   `CAS_API_KEY`; without it the check is skipped), with a bounded cache (listed: 24h,
   clean: 6h), a 2s timeout and a local 10 requests/s limit. CAS errors fail open;
   three consecutive errors pause requests for 60s while valid cached results remain usable.
+  A redirect (never followed), 404 or 410 pauses them for 30 minutes.
 - **Bayesian spam filter** — log-space naive Bayes with Laplace smoothing, an idempotent
   `import` command to train from labeled samples, and offline precision/recall calibration.
 - **Fake-admin / impersonation detection** — bounded Levenshtein match against the real

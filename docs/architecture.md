@@ -350,8 +350,12 @@ at most 100000 entries. Each request has a 2s budget and a local 10 requests/s
 limit (burst 20); rate-limited checks fail open without waiting. Three
 consecutive errors open a breaker for 60s; errors are not cached and never
 manufacture a blocklist hit. Valid cached results remain usable while the
-breaker is open. Outcomes are counted in `tg_antispam_cas_check_total{result}`
-as `listed`, `clean`, `error`, `rate_limited` or `breaker_open`; cache hits and
+breaker is open. Redirects are never followed: a redirect, 404 or 410 means the
+URL does not serve the CAS API, so the first such answer pauses checks for 30
+minutes, then one probe decides; the reason is logged once until it changes or
+CAS recovers. Outcomes are counted in `tg_antispam_cas_check_total{result}` as
+`listed`, `clean`, `error`, `endpoint_unavailable`, `rate_limited` or
+`breaker_open` (any check skipped by a pause); cache hits and
 nonpositive user IDs do not increment it. The snapshot size gauge counts only
 LOLS. The cascade, welcome and captcha paths share the same combined source.
 
