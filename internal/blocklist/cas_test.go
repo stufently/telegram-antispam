@@ -472,3 +472,108 @@ func TestCASCheck401IsAnAPIKeyError(t *testing.T) {
 	}
 	p.assert(t, 2, map[string]int{"error": 1})
 }
+
+// A redirect means the endpoint is not serving the API. Following it would ask
+// an unrelated page about the user, so it must stop at the first response.
+func TestCASCheckEndpointUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name, location, reason string
+		status                 int
+	}{
+		{"moved_301", "/moved", "redirect 301", 301},
+		{"found_302", "/moved", "redirect 302", 302},
+		{"see_other_303", "/moved", "redirect 303", 303},
+		{"temporary_307", "/moved", "redirect 307", 307},
+		{"permanent_308", "/moved", "redirect 308", 308},
+		{"no_location", "", "redirect 302", 302},
+		{"not_found", "", "status 404", 404},
+		{"gone", "", "status 410", 410},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureCASLog(t)
+			// Following the redirect would reach a body that says "listed".
+			c, p := newCASTest(t, CASConfig{Burst: 100}, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/moved" {
+					_, _ = io.WriteString(w, `{"ok":true}`)
+					return
+				}
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location+"?user_id="+r.URL.Query().Get("user_id"))
+				}
+				w.WriteHeader(tc.status)
+			})
+			now := time.Unix(1700000000, 0)
+			c.Now = func() time.Time { return now }
+			// One such answer is enough: the next check makes no request.
+			if c.Listed(424242) || c.Listed(424243) {
+				t.Fatal("unavailable endpoint returned listed")
+			}
+			p.assert(t, 1, map[string]int{"endpoint_unavailable": 1, "breaker_open": 1})
+			if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, tc.reason) || strings.Contains(got, "424242") {
+				t.Fatalf("log = %q, want one line with %q and no user ID", got, tc.reason)
+			}
+			// Still paused just before the deadline; a single probe after it.
+			now = now.Add(casEndpointPause - time.Nanosecond)
+			_ = c.Listed(424242)
+			p.assert(t, 1, map[string]int{"endpoint_unavailable": 1, "breaker_open": 2})
+			now = now.Add(time.Nanosecond)
+			_, _ = c.Listed(424242), c.Listed(424242)
+			p.assert(t, 2, map[string]int{"endpoint_unavailable": 2, "breaker_open": 3})
+			if got := logs.String(); strings.Count(got, "\n") != 1 {
+				t.Fatalf("an unchanged reason was logged again: %q", got)
+			}
+		})
+	}
+}
+
+func TestCASCheckEndpointRecovers(t *testing.T) {
+	logs := captureCASLog(t)
+	mode := "redirect"
+	c, p := newCASTest(t, CASConfig{Burst: 100}, func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "redirect":
+			http.Redirect(w, r, "https://moved.example/check?"+r.URL.RawQuery, http.StatusFound)
+		case "fail":
+			w.WriteHeader(500)
+		default:
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}
+	})
+	now := time.Unix(1700000000, 0)
+	c.Now = func() time.Time { return now }
+	_ = c.Listed(1)
+	if !strings.Contains(logs.String(), "redirect 302 to moved.example") {
+		t.Fatalf("log = %q, want the redirect host", logs.String())
+	}
+	// A failed probe of another kind reopens the ordinary breaker at once.
+	now, mode = now.Add(casEndpointPause), "fail"
+	_, _ = c.Listed(1), c.Listed(1)
+	p.assert(t, 2, map[string]int{"endpoint_unavailable": 1, "error": 1, "breaker_open": 1})
+	now, mode = now.Add(casBreakerPause), "ok"
+	if !c.Listed(1) || !strings.Contains(logs.String(), "recovered") {
+		t.Fatalf("endpoint did not recover: %q", logs.String())
+	}
+	// The next outage is a new one and is logged again.
+	mode = "redirect"
+	_ = c.Listed(2)
+	if got := strings.Count(logs.String(), "redirect 302"); got != 2 {
+		t.Fatalf("redirect logged %d times, want 2: %q", got, logs.String())
+	}
+}
+
+func TestNewCASCheckerKeepsCallerClient(t *testing.T) {
+	client := &http.Client{}
+	_ = NewCASChecker(CASConfig{}, client)
+	if client.CheckRedirect != nil {
+		t.Fatal("caller's client was modified")
+	}
+}
+
+func captureCASLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(old) })
+	return &logs
+}

@@ -3,6 +3,7 @@ package blocklist
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -35,6 +36,9 @@ func (sources anyOf) Listed(userID int64) bool {
 const (
 	casBreakerErrors = 3
 	casBreakerPause  = 60 * time.Second
+	// casEndpointPause is the pause after an answer that is not the CAS API at
+	// all (a redirect, 404 or 410): retrying every minute only makes noise.
+	casEndpointPause = 30 * time.Minute
 	casBodyLimit     = 1 << 20
 )
 
@@ -49,6 +53,11 @@ type CASConfig struct {
 	Burst       int           // Default: 20.
 	MaxEntries  int           // Default: 100000.
 }
+
+// casEndpointError says the configured URL does not serve the CAS API.
+type casEndpointError string
+
+func (e casEndpointError) Error() string { return "CAS endpoint unavailable: " + string(e) }
 
 type casEntry struct {
 	listed  bool
@@ -73,6 +82,8 @@ type CASChecker struct {
 	cache     map[int64]casEntry
 	errors    int
 	openUntil time.Time
+	// endpointReason is the last logged reason for an endpoint pause.
+	endpointReason string
 }
 
 // NewCASChecker applies defaults and creates a client if none was supplied.
@@ -102,6 +113,11 @@ func NewCASChecker(cfg CASConfig, client *http.Client) *CASChecker {
 	if client == nil {
 		client = &http.Client{Timeout: cfg.Timeout}
 	}
+	// A redirect target is not the configured blocklist: its answer must never
+	// count as a hit. Copy the client so a caller's own one stays unchanged.
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &noRedirect
 	return &CASChecker{cfg: cfg, client: client, limiter: rate.NewLimiter(rate.Limit(cfg.RatePerSec), cfg.Burst), cache: make(map[int64]casEntry)}
 }
 
@@ -149,6 +165,20 @@ func (c *CASChecker) Listed(userID int64) bool {
 	listed, err := c.check(userID)
 	c.mu.Lock()
 	now = c.now()
+	var unavailable casEndpointError
+	if errors.As(err, &unavailable) {
+		// Not an outage that a retry in a minute could fix, so pause at once.
+		// The full streak makes any other failed probe reopen the breaker.
+		c.errors = casBreakerErrors
+		c.openUntil = now.Add(casEndpointPause)
+		if reason := err.Error(); reason != c.endpointReason {
+			c.endpointReason = reason
+			log.Printf("CAS check suspended, probing every %s: %s", casEndpointPause, reason)
+		}
+		c.mu.Unlock()
+		c.count("endpoint_unavailable")
+		return false
+	}
 	if err != nil {
 		c.errors++
 		// Retain the error streak after the pause: one failed probe reopens it.
@@ -165,6 +195,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 	if !c.openUntil.IsZero() {
 		log.Printf("CAS check recovered; breaker closed")
 		c.openUntil = time.Time{}
+		c.endpointReason = ""
 	}
 	ttl, result := c.cfg.NegativeTTL, "clean"
 	if listed {
@@ -213,6 +244,17 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized {
 		return false, fmt.Errorf("CAS check: status 401 (API key missing or rejected)")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Only the host: the target carries the user ID in its query.
+		target := "an unknown host"
+		if loc, err := resp.Location(); err == nil && loc.Host != "" {
+			target = loc.Host
+		}
+		return false, casEndpointError(fmt.Sprintf("redirect %d to %s", resp.StatusCode, target))
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return false, casEndpointError(fmt.Sprintf("status %d", resp.StatusCode))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, fmt.Errorf("CAS check: status %d", resp.StatusCode)

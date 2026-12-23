@@ -330,8 +330,10 @@ blocklist:
   cas_burst: 20
   # CAS cache holds at most 100000 entries. Errors are never cached.
   # Three consecutive errors pause requests for 60s; valid cached results
-  # remain usable. Counters: tg_antispam_cas_check_total{result}, with
-  # listed, clean, error, rate_limited and breaker_open outcomes.
+  # remain usable. A redirect (never followed), 404 or 410 means the URL does
+  # not serve the CAS API and pauses requests for 30m at once.
+  # Counters: tg_antispam_cas_check_total{result}, with listed, clean, error,
+  # endpoint_unavailable, rate_limited and breaker_open outcomes.
   # How often the full LOLS ban list is re-fetched. Default: 6h.
   full_refresh: 6h
   # How often the incremental ban list is re-fetched. Default: 1h.
