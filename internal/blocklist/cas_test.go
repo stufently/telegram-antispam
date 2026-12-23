@@ -544,8 +544,8 @@ func TestCASCheckEndpointRecovers(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	c.Now = func() time.Time { return now }
 	_ = c.Listed(1)
-	if !strings.Contains(logs.String(), "redirect 302 to moved.example") {
-		t.Fatalf("log = %q, want the redirect host", logs.String())
+	if !strings.Contains(logs.String(), "redirect 302") {
+		t.Fatalf("log = %q, want the redirect status", logs.String())
 	}
 	// A failed probe of another kind reopens the ordinary breaker at once.
 	now, mode = now.Add(casEndpointPause), "fail"
@@ -566,6 +566,7 @@ func TestCASCheckEndpointRecovers(t *testing.T) {
 // After a pause exactly one request goes out, however many checks arrive.
 func TestCASCheckSingleProbeAfterPause(t *testing.T) {
 	entered, release := make(chan struct{}, 10), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
 	block := false
 	c, p := newCASTest(t, CASConfig{Burst: 100, Timeout: 5 * time.Second}, func(w http.ResponseWriter, _ *http.Request) {
 		if block {
@@ -576,6 +577,7 @@ func TestCASCheckSingleProbeAfterPause(t *testing.T) {
 		}
 		w.WriteHeader(404)
 	})
+	t.Cleanup(unblock) // before the server closes, also when the test fails
 	now := time.Unix(1700000000, 0)
 	c.Now = func() time.Time { return now }
 	_ = c.Listed(1)
@@ -588,7 +590,7 @@ func TestCASCheckSingleProbeAfterPause(t *testing.T) {
 			t.Error("check during the probe returned listed")
 		}
 	}
-	close(release)
+	unblock()
 	if !<-probe {
 		t.Fatal("probe answer lost")
 	}
@@ -601,6 +603,7 @@ func TestCASCheckSingleProbeAfterPause(t *testing.T) {
 // A request sent before the pause may answer late; it must not lift the pause.
 func TestCASCheckLateAnswerKeepsPause(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
 	c, p := newCASTest(t, CASConfig{Burst: 100, Timeout: 5 * time.Second}, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("user_id") == "1" {
 			close(entered)
@@ -610,11 +613,12 @@ func TestCASCheckLateAnswerKeepsPause(t *testing.T) {
 		}
 		w.WriteHeader(404)
 	})
+	t.Cleanup(unblock) // before the server closes, also when the test fails
 	late := make(chan bool, 1)
 	go func() { late <- c.Listed(1) }()
 	<-entered
 	_ = c.Listed(2)
-	close(release)
+	unblock()
 	if !<-late {
 		t.Fatal("late answer lost")
 	}
@@ -625,6 +629,7 @@ func TestCASCheckLateAnswerKeepsPause(t *testing.T) {
 // A request older than a whole pause and recovery must not suspend CAS again.
 func TestCASCheckLateFailureAfterRecovery(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
 	var down atomic.Bool
 	down.Store(true)
 	c, p := newCASTest(t, CASConfig{Burst: 100, Timeout: 5 * time.Second}, func(w http.ResponseWriter, r *http.Request) {
@@ -640,6 +645,7 @@ func TestCASCheckLateFailureAfterRecovery(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	})
+	t.Cleanup(unblock) // before the server closes, also when the test fails
 	var clock atomic.Int64
 	c.Now = func() time.Time { return time.Unix(1700000000, clock.Load()) }
 	late := make(chan bool, 1)
@@ -651,7 +657,7 @@ func TestCASCheckLateFailureAfterRecovery(t *testing.T) {
 	if !c.Listed(2) {
 		t.Fatal("probe did not recover")
 	}
-	close(release)
+	unblock()
 	if <-late {
 		t.Fatal("late 404 returned listed")
 	}
@@ -661,7 +667,41 @@ func TestCASCheckLateFailureAfterRecovery(t *testing.T) {
 	p.assert(t, 4, map[string]int{"endpoint_unavailable": 2, "listed": 2})
 }
 
-func TestCASCheckErrorHasNoUserID(t *testing.T) {
+// Nor may an old answer replace a newer one in the cache.
+func TestCASCheckLateAnswerIsNotCached(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var requests atomic.Int64
+	c, p := newCASTest(t, CASConfig{Burst: 100, Timeout: 5 * time.Second}, func(w http.ResponseWriter, _ *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			close(entered)
+			<-release
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case 2:
+			w.WriteHeader(404)
+		default:
+			_, _ = io.WriteString(w, `{"ok":false}`)
+		}
+	})
+	t.Cleanup(unblock) // before the server closes, also when the test fails
+	var clock atomic.Int64
+	c.Now = func() time.Time { return time.Unix(1700000000, clock.Load()) }
+	late := make(chan bool, 1)
+	go func() { late <- c.Listed(1) }()
+	<-entered
+	_ = c.Listed(2)
+	clock.Store(int64(casEndpointPause))
+	_ = c.Listed(1)
+	unblock()
+	<-late
+	if c.Listed(1) {
+		t.Fatal("late answer replaced the fresh cached one")
+	}
+	p.assert(t, 3, map[string]int{"endpoint_unavailable": 1, "clean": 1, "listed": 1})
+}
+
+func TestCASCheckErrorQuotesNoRequest(t *testing.T) {
 	for name, handler := range map[string]http.HandlerFunc{
 		"timeout": func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() },
 		"echoed request": func(w http.ResponseWriter, r *http.Request) {
@@ -670,14 +710,14 @@ func TestCASCheckErrorHasNoUserID(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			_, _ = io.WriteString(conn, r.URL.String()+"\r\n\r\n")
+			_, _ = io.WriteString(conn, r.URL.String()+" "+r.Header.Get("Authorization")+"\r\n\r\n")
 			_ = conn.Close()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, _ := newCASTest(t, CASConfig{Timeout: 100 * time.Millisecond}, handler)
-			if _, err := c.check(424242); err == nil || strings.Contains(err.Error(), "424242") {
-				t.Fatalf("error = %v, want one without the user ID", err)
+			c, _ := newCASTest(t, CASConfig{APIKey: "test-key", Timeout: 100 * time.Millisecond}, handler)
+			if _, err := c.check(424242); err == nil || strings.Contains(err.Error(), "424242") || strings.Contains(err.Error(), "test-key") {
+				t.Fatalf("error = %v, want one without the user ID and key", err)
 			}
 		})
 	}

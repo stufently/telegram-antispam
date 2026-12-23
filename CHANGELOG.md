@@ -16,13 +16,13 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   answering 302 to a combot.org page that is a 404, and no replacement address
   is documented. A redirect, 404 or 410 now suspends CAS checks at once and
   probes again every 30 minutes, so they resume by themselves when the API is
-  back. The reason is logged once ("CAS check suspended ... redirect 302 to
-  combot.org") and counted as
+  back. The reason is logged once ("CAS check suspended ... redirect 302")
+  and counted as
   `tg_antispam_cas_check_total{result="endpoint_unavailable"}` instead of
   `error`. LOLS and every other detector are unaffected.
 - After any CAS pause exactly one probe goes out, a late answer to an older
   request no longer lifts the pause, and a CAS network error in the log no
-  longer includes the request URL with the checked user ID.
+  longer quotes the request or the reply, so no checked user ID gets there.
 
 ## [0.29.0] - 2026-12-10
 

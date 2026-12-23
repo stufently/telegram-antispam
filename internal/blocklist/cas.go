@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -209,18 +209,22 @@ func (c *CASChecker) Listed(userID int64) bool {
 		c.count("error")
 		return false
 	}
-	if !stale {
-		c.errors = 0
+	ttl, result := c.cfg.NegativeTTL, "clean"
+	if listed {
+		ttl, result = c.cfg.PositiveTTL, "listed"
 	}
+	if stale {
+		// Use the answer once: a newer one for this user may already be cached.
+		c.mu.Unlock()
+		c.count(result)
+		return listed
+	}
+	c.errors = 0
 	if probe {
 		log.Printf("CAS check recovered; breaker closed")
 		c.openUntil = time.Time{}
 		c.epoch++
 		c.endpointReason = ""
-	}
-	ttl, result := c.cfg.NegativeTTL, "clean"
-	if listed {
-		ttl, result = c.cfg.PositiveTTL, "listed"
 	}
 	if len(c.cache) >= c.cfg.MaxEntries {
 		for id, entry := range c.cache {
@@ -260,21 +264,15 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 	}
 	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
-		// A malformed reply is quoted in the error and may echo the request.
-		id := strconv.FormatInt(userID, 10)
-		return false, errors.New(strings.ReplaceAll(err.Error(), id, "<user>"))
+		return false, casTransportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized {
 		return false, fmt.Errorf("CAS check: status 401 (API key missing or rejected)")
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		// Only the host: the target carries the user ID in its query.
-		target := "an unknown host"
-		if loc, err := resp.Location(); err == nil && loc.Host != "" {
-			target = loc.Host
-		}
-		return false, casEndpointError(fmt.Sprintf("redirect %d to %s", resp.StatusCode, target))
+		// The target is left out: it carries the user ID.
+		return false, casEndpointError(fmt.Sprintf("redirect %d", resp.StatusCode))
 	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return false, casEndpointError(fmt.Sprintf("status %d", resp.StatusCode))
@@ -284,7 +282,7 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, casBodyLimit))
 	if err != nil {
-		return false, err
+		return false, casTransportError(err)
 	}
 	if len(body) >= casBodyLimit {
 		return false, fmt.Errorf("CAS check: response reached %d-byte limit", casBodyLimit)
@@ -299,4 +297,18 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 		return false, fmt.Errorf("CAS check: missing boolean ok")
 	}
 	return *result.OK, nil
+}
+
+// casTransportError names a failed exchange without quoting what the server sent:
+// a malformed reply may echo the request, that is the user ID or the API key.
+func casTransportError(err error) error {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errors.New("CAS check: timeout")
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return fmt.Errorf("CAS check: %w", op)
+	}
+	return errors.New("CAS check: connection failed or malformed reply")
 }
