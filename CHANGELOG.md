@@ -20,6 +20,9 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   combot.org") and counted as
   `tg_antispam_cas_check_total{result="endpoint_unavailable"}` instead of
   `error`. LOLS and every other detector are unaffected.
+- After any CAS pause exactly one probe goes out, a late answer to an older
+  request no longer lifts the pause, and a CAS network error in the log no
+  longer includes the request URL with the checked user ID.
 
 ## [0.29.0] - 2026-12-10
 

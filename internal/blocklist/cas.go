@@ -76,18 +76,20 @@ type CASChecker struct {
 	Context context.Context
 
 	cfg       CASConfig
-	client    *http.Client
+	transport http.RoundTripper
 	limiter   *rate.Limiter
 	mu        sync.Mutex
 	cache     map[int64]casEntry
 	errors    int
 	openUntil time.Time
+	probing   bool // the one request allowed after a pause is in flight
 	// endpointReason is the last logged reason for an endpoint pause.
 	endpointReason string
 }
 
-// NewCASChecker applies defaults and creates a client if none was supplied.
-// The request context enforces Timeout even with a caller-supplied client.
+// NewCASChecker applies defaults. Only client's Transport is used (nil means the
+// default one): a request is a single round trip bounded by Timeout, because
+// http.Client follows redirects and puts the URL, with the user ID, in errors.
 func NewCASChecker(cfg CASConfig, client *http.Client) *CASChecker {
 	if cfg.URL == "" {
 		cfg.URL = "https://api.cas.chat/check"
@@ -111,14 +113,13 @@ func NewCASChecker(cfg CASConfig, client *http.Client) *CASChecker {
 		cfg.MaxEntries = 100000
 	}
 	if client == nil {
-		client = &http.Client{Timeout: cfg.Timeout}
+		client = &http.Client{}
 	}
-	// A redirect target is not the configured blocklist: its answer must never
-	// count as a hit. Copy the client so a caller's own one stays unchanged.
-	noRedirect := *client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client = &noRedirect
-	return &CASChecker{cfg: cfg, client: client, limiter: rate.NewLimiter(rate.Limit(cfg.RatePerSec), cfg.Burst), cache: make(map[int64]casEntry)}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	return &CASChecker{cfg: cfg, transport: transport, limiter: rate.NewLimiter(rate.Limit(cfg.RatePerSec), cfg.Burst), cache: make(map[int64]casEntry)}
 }
 
 func (c *CASChecker) now() time.Time {
@@ -150,7 +151,7 @@ func (c *CASChecker) Listed(userID int64) bool {
 		c.mu.Unlock()
 		return false
 	}
-	if now.Before(c.openUntil) {
+	if now.Before(c.openUntil) || c.probing {
 		c.mu.Unlock()
 		c.count("breaker_open")
 		return false
@@ -160,39 +161,53 @@ func (c *CASChecker) Listed(userID int64) bool {
 		c.count("rate_limited")
 		return false
 	}
+	// An expired pause is still set until its probe is answered.
+	probe := !c.openUntil.IsZero()
+	c.probing = probe
 	c.mu.Unlock()
 
 	listed, err := c.check(userID)
 	c.mu.Lock()
 	now = c.now()
+	if probe {
+		c.probing = false
+	}
+	// A request sent before the pause began says nothing about its end.
+	stale := !probe && !c.openUntil.IsZero()
 	var unavailable casEndpointError
 	if errors.As(err, &unavailable) {
 		// Not an outage that a retry in a minute could fix, so pause at once.
 		// The full streak makes any other failed probe reopen the breaker.
-		c.errors = casBreakerErrors
-		c.openUntil = now.Add(casEndpointPause)
-		if reason := err.Error(); reason != c.endpointReason {
-			c.endpointReason = reason
-			log.Printf("CAS check suspended, probing every %s: %s", casEndpointPause, reason)
+		if !stale {
+			c.errors = casBreakerErrors
+			c.openUntil = now.Add(casEndpointPause)
+			if reason := err.Error(); reason != c.endpointReason {
+				c.endpointReason = reason
+				log.Printf("CAS check suspended, probing every %s: %s", casEndpointPause, reason)
+			}
 		}
 		c.mu.Unlock()
 		c.count("endpoint_unavailable")
 		return false
 	}
 	if err != nil {
-		c.errors++
 		// Retain the error streak after the pause: one failed probe reopens it.
 		// Requests already in flight must not extend an open pause or log again.
-		if c.errors >= casBreakerErrors && !now.Before(c.openUntil) {
-			c.openUntil = now.Add(casBreakerPause)
-			log.Printf("CAS check breaker opened for %s: %v", casBreakerPause, err)
+		if !stale {
+			c.errors++
+			if c.errors >= casBreakerErrors {
+				c.openUntil = now.Add(casBreakerPause)
+				log.Printf("CAS check breaker opened for %s: %v", casBreakerPause, err)
+			}
 		}
 		c.mu.Unlock()
 		c.count("error")
 		return false
 	}
-	c.errors = 0
-	if !c.openUntil.IsZero() {
+	if !stale {
+		c.errors = 0
+	}
+	if probe {
 		log.Printf("CAS check recovered; breaker closed")
 		c.openUntil = time.Time{}
 		c.endpointReason = ""
@@ -237,7 +252,7 @@ func (c *CASChecker) check(userID int64) (bool, error) {
 	if c.cfg.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}
-	resp, err := c.client.Do(req)
+	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
 		return false, err
 	}
