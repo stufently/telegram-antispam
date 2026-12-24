@@ -17,6 +17,13 @@ resources:
   limits:
     memory: 512Mi
 
+# Soft memory limit of the Go runtime (GOMEMLIMIT): near it the garbage
+# collector works harder instead of letting the heap grow into the container
+# limit while the blocklist is being refreshed. Keep it about 15% below
+# resources.limits.memory and change the two together. The unit is MiB or GiB:
+# Kubernetes-style "430Mi" crashes the process at startup. "" leaves it unset.
+goMemLimit: 430MiB
+
 metricsPort: 9090
 
 service:

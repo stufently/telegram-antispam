@@ -1,41 +1,47 @@
 package blocklist
 
-import (
-	"slices"
-	"sort"
-)
+import "slices"
 
-// Set holds a sorted, deduplicated []int64 in ascending order.
-// It is immutable once built.
+// Set is an immutable set of ids: a large sorted, deduplicated base plus a
+// small sorted extra holding only ids absent from base. Successive snapshots
+// share one base array, so merging a delta never copies the full list
+// (more than ten million ids, close to 100 MB).
 type Set struct {
-	ids []int64
+	base  []int64
+	extra []int64
 }
 
-// BuildSet concatenates all input slices, sorts ascending, deduplicates, and returns a *Set.
-// Input slices may be unsorted and overlapping. An empty/no-input build returns a non-nil *Set with Len()==0.
+// BuildSet returns the set of all ids in sources, which may be unsorted and
+// overlapping and are not modified. The result is never nil.
 func BuildSet(sources ...[]int64) *Set {
-	// Concatenate all sources
-	var all []int64
-	for _, src := range sources {
-		all = append(all, src...)
-	}
+	return newOwnedSet(slices.Concat(sources...))
+}
 
-	// Sort ascending
-	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
-
-	// Deduplicate in-place
-	all = slices.Compact(all)
+// newOwnedSet is BuildSet without the copy: it takes ownership of ids and
+// sorts them in place, so the caller must not use the slice afterwards.
+func newOwnedSet(ids []int64) *Set {
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 
 	// Compact only reslices; the backing array still spans every duplicate
 	// that was dropped, and this array is retained for as long as the
-	// snapshot lives. Release that slack when it is worth an extra copy —
-	// the merged blocklist runs to hundreds of thousands of ids and overlaps
-	// heavily between LOLS full, its deltas, and CAS.
-	if cap(all)-len(all) > len(all)/4 {
-		all = append([]int64(nil), all...)
+	// snapshot lives. Release that slack when it is worth an extra copy.
+	if cap(ids)-len(ids) > len(ids)/4 {
+		ids = append([]int64(nil), ids...)
 	}
+	return &Set{base: ids}
+}
 
-	return &Set{ids: all}
+// withExtra returns the union of s and ids. The new set shares s's base; s and
+// ids are not modified.
+func (s *Set) withExtra(ids []int64) *Set {
+	extra := BuildSet(s.extra, ids).base
+	// Dropping ids already in base keeps Len exact.
+	extra = slices.DeleteFunc(extra, func(id int64) bool {
+		_, found := slices.BinarySearch(s.base, id)
+		return found
+	})
+	return &Set{base: s.base, extra: extra}
 }
 
 // Contains returns true if id is in the set using binary search.
@@ -44,9 +50,10 @@ func (s *Set) Contains(id int64) bool {
 	if s == nil {
 		return false
 	}
-	// Binary search for id in the sorted slice
-	idx, found := slices.BinarySearch(s.ids, id)
-	_ = idx // idx is unused but BinarySearch returns it
+	if _, found := slices.BinarySearch(s.base, id); found {
+		return true
+	}
+	_, found := slices.BinarySearch(s.extra, id)
 	return found
 }
 
@@ -56,14 +63,5 @@ func (s *Set) Len() int {
 	if s == nil {
 		return 0
 	}
-	return len(s.ids)
-}
-
-// IDs returns the sorted, deduplicated ids backing the set. The returned
-// slice is READ-ONLY; callers must not mutate it. A nil receiver returns nil.
-func (s *Set) IDs() []int64 {
-	if s == nil {
-		return nil
-	}
-	return s.ids
+	return len(s.base) + len(s.extra)
 }

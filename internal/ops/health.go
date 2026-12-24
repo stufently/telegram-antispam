@@ -16,7 +16,7 @@ import (
 //
 // The window is deliberately wide (see LivenessWindow). A Telegram outage
 // is NOT a reason to restart this pod: restarting cannot fix it and costs a
-// full re-fetch of the ~4.9M-entry blocklist. The metric published
+// full re-fetch of the whole blocklist. The metric published
 // alongside this is what surfaces a short outage; the probe only escalates
 // to a restart once the process has been unable to reach Telegram for long
 // enough that being stuck is the better explanation.

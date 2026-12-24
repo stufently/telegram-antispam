@@ -61,7 +61,7 @@ const (
 	//
 	// The window is many probes wide ON PURPOSE. A restart fixes a wedged
 	// process, not a Telegram outage, and it costs a full re-fetch of the
-	// ~4.9M-entry blocklist — so a short window would turn somebody else's
+	// whole blocklist — so a short window would turn somebody else's
 	// downtime into our crash loop. Short outages are meant to be caught by
 	// the metric (tg_antispam_telegram_probe_age_seconds), which alerts
 	// long before this threshold.
