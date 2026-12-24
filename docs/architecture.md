@@ -340,10 +340,11 @@ alone would make every captionless photo look like the same message. The dedupli
 domain rules remains unchanged.
 
 The blocklist checks the atomic in-memory LOLS snapshot first, then a per-user
-CAS `/check` endpoint. LOLS full and accumulated delta data are retained
-separately: a failed or empty full refresh keeps the last-good snapshot, a
-successful full refresh supersedes the deltas, and delta failures leave it
-unchanged. CAS requires a Combot API key (`blocklist.cas_api_key` or env
+CAS `/check` endpoint. The snapshot is a sorted full list plus a small sorted
+set of accumulated deltas; it is the only copy, and a delta refresh shares the
+full list instead of copying it. A failed or empty full refresh keeps the
+last-good snapshot, a successful full refresh supersedes the deltas, and delta
+failures leave it unchanged. CAS requires a Combot API key (`blocklist.cas_api_key` or env
 `CAS_API_KEY`, sent as `Authorization: Bearer`); without one the CAS checker
 is not built and startup logs that once. CAS caches listed results for 24h and clean results for 6h, with
 at most 100000 entries. Each request has a 2s budget and a local 10 requests/s

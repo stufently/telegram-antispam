@@ -10,7 +10,7 @@ import (
 )
 
 func TestParseIDsTolerant(t *testing.T) {
-	got, err := ParseIDs(strings.NewReader("1\n2\n\n  3 \nnotanid\n4\n"))
+	got, err := ParseIDs(strings.NewReader("1\n2\n\n  3 \nnotanid\n4\n"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestFetchIDs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL)
+	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestFetchIDsStatusError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL)
+	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL, 0)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -60,7 +60,7 @@ func TestFetchIDsContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := FetchIDs(ctx, srv.Client(), srv.URL)
+	_, err := FetchIDs(ctx, srv.Client(), srv.URL, 0)
 	if err == nil {
 		t.Fatal("expected error for canceled context, got nil")
 	}

@@ -23,17 +23,15 @@ func (b *Blocklist) RefreshFull(ctx context.Context) error {
 		return fmt.Errorf("lols: empty list from %s (treated as failure)", b.cfg.LolsFullURL)
 	}
 
-	// Retain sorted, deduplicated data; a successful full list supersedes
-	// all deltas accumulated since the previous successful full refresh.
-	b.lolsFull = BuildSet(ids).IDs()
-	b.lolsDelta = nil
-	b.Swap(BuildSet(b.lolsFull))
+	// A successful full list supersedes all deltas accumulated since the
+	// previous successful full refresh.
+	b.Swap(newOwnedSet(ids))
 	return nil
 }
 
 // RefreshDelta fetches the LOLS delta list and merges it into the current
-// snapshot (union, deduped by BuildSet). On fetch error the snapshot is left
-// untouched and the error is returned (fail-open).
+// snapshot, sharing its full list instead of copying it. On fetch error the
+// snapshot is left untouched and the error is returned (fail-open).
 func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	b.refreshMu.Lock()
 	defer b.refreshMu.Unlock()
@@ -42,15 +40,7 @@ func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b.lolsDelta = BuildSet(b.lolsDelta, delta).IDs()
-	if len(b.lolsFull) == 0 {
-		// Lookup-only tests and callers can seed a snapshot through Swap
-		// without source attribution; preserve that fallback until a full
-		// refresh establishes per-source state.
-		b.Swap(BuildSet(b.current().IDs(), delta))
-	} else {
-		b.Swap(BuildSet(b.lolsFull, b.lolsDelta))
-	}
+	b.Swap(b.current().withExtra(delta))
 	return nil
 }
 

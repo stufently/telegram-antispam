@@ -18,7 +18,8 @@ type Config struct {
 }
 
 // fetchFn fetches the id list at url. It is injected on Blocklist so tests
-// can script fetch behavior without making real HTTP calls.
+// can script fetch behavior without making real HTTP calls. The caller owns the
+// returned slice and may sort it in place, so each call must return a new one.
 type fetchFn func(ctx context.Context, url string) ([]int64, error)
 
 // Blocklist holds the current LOLS snapshot behind an atomic pointer so
@@ -27,12 +28,10 @@ type fetchFn func(ctx context.Context, url string) ([]int64, error)
 type Blocklist struct {
 	snap atomic.Pointer[Set]
 
-	// refreshMu serializes full/delta refreshes and protects the last-good
-	// LOLS full and accumulated delta data. A failed full refresh must not
-	// erase either contribution.
+	// refreshMu serializes full/delta refreshes: a delta reads the current
+	// snapshot and publishes one built from it. The snapshot is the only copy
+	// of the last-good full list and the deltas accumulated on top of it.
 	refreshMu sync.Mutex
-	lolsFull  []int64
-	lolsDelta []int64
 
 	cfg    Config
 	fetch  fetchFn
@@ -56,7 +55,13 @@ func NewWithConfig(cfg Config) *Blocklist {
 	b.snap.Store(BuildSet())
 	b.client = &http.Client{Timeout: cfg.HTTPTimeout}
 	b.fetch = func(ctx context.Context, url string) ([]int64, error) {
-		return FetchIDs(ctx, b.client, url)
+		sizeHint := 0
+		if url == cfg.LolsFullURL {
+			// The next full list is about as long as the current one; the
+			// margin keeps ordinary growth from outrunning the hint.
+			sizeHint = b.Len() + b.Len()/64
+		}
+		return FetchIDs(ctx, b.client, url, sizeHint)
 	}
 	return b
 }

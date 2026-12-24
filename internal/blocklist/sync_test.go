@@ -3,6 +3,8 @@ package blocklist
 import (
 	"context"
 	"errors"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
@@ -15,7 +17,8 @@ func scriptedFetch(ids map[string][]int64, errs map[string]error) fetchFn {
 		if err := errs[url]; err != nil {
 			return nil, err
 		}
-		return ids[url], nil
+		// The caller owns the result and sorts it in place.
+		return slices.Clone(ids[url]), nil
 	}
 }
 
@@ -233,5 +236,46 @@ func TestRefreshFullEmptyAllowsDeltaThenFullSupersedesDelta(t *testing.T) {
 	}
 	if !b.Listed(7) || !b.Listed(9) || b.Listed(8) || b.Listed(999) || b.Len() != 2 {
 		t.Fatal("successful full refresh failed to supersede old full and delta")
+	}
+}
+
+// The full list is close to 100 MB in production: a second copy of it, whether
+// retained or only built during a delta, is what got the pod OOM-killed.
+func TestRefreshKeepsOneCopyOfFullList(t *testing.T) {
+	const n = 1 << 20
+	full := make([]int64, n)
+	for i := range full {
+		full[i] = int64(n-i) * 2
+	}
+	b := New()
+	b.cfg = Config{LolsFullURL: "lols", LolsDeltaURL: "delta"}
+	b.fetch = func(_ context.Context, url string) ([]int64, error) {
+		if url == "lols" {
+			return full, nil // already owned: a copy here would hide one made by the refresh
+		}
+		return []int64{3, 1, 4}, nil
+	}
+
+	allocated := func(refresh func(context.Context) error) uint64 {
+		t.Helper()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	const limit = n * 8 / 4 // a quarter of the list
+	if got := allocated(b.RefreshFull); got > limit {
+		t.Errorf("RefreshFull allocated %d bytes on top of the fetched list, want at most %d", got, limit)
+	}
+	for range 2 {
+		if got := allocated(b.RefreshDelta); got > limit {
+			t.Errorf("RefreshDelta allocated %d bytes, want at most %d", got, limit)
+		}
+	}
+	if b.Len() != n+2 || !b.Listed(1) || !b.Listed(3) || !b.Listed(4) || !b.Listed(2*n) {
+		t.Fatalf("wrong union: Len()=%d want %d", b.Len(), n+2)
 	}
 }
