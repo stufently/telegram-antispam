@@ -104,6 +104,10 @@ spec:
               value: /config/config.yaml
             - name: DB_PATH
               value: /data/antispam.db
+            {{- with .Values.goMemLimit }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             {{- if or .Values.botToken .Values.existingSecret }}
             - name: BOT_TOKEN
               valueFrom:
@@ -150,7 +154,7 @@ spec:
           # 503 after 15 minutes without a successful call, and three more
           # failed probes are needed after that. A restart fixes a stuck
           # process, not a Telegram outage, and it costs a full re-fetch of
-          # the ~4.9M-entry blocklist.
+          # the whole blocklist.
           livenessProbe:
             httpGet:
               path: /livez

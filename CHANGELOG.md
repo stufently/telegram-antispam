@@ -8,6 +8,23 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-24
+
+### Fixed
+
+- Refreshing the LOLS list no longer gets the pod OOM-killed. The list has
+  grown to about 11.4M ids (91 MB in memory) and the bot kept two copies of it
+  while building two more on every hourly delta. It now keeps one copy, a delta
+  refresh no longer copies it, and a full refresh sorts the downloaded list in
+  place. Peak memory of repeated refreshes at that size fell from about 890 MB
+  to 490 MB. Lookups and the last-good behavior on failures are unchanged.
+
+### Added
+
+- Helm chart: `goMemLimit` sets `GOMEMLIMIT` for the bot (default `430MiB`,
+  paired with the default 512Mi memory limit). If you set your own
+  `resources.limits.memory`, set `goMemLimit` about 15% below it.
+
 ## [0.29.1] - 2026-12-23
 
 ### Fixed
