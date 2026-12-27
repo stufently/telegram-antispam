@@ -647,6 +647,15 @@ func (c *Captcha) fail(ctx context.Context, row store.CaptchaRow) {
 	}
 	switch row.FailAction {
 	case "unrestrict":
+		// The sweep's row may be old by now: an admin's change cancels it.
+		cur, found, gerr := c.Store.GetCaptcha(row.ChatID, row.UserID)
+		if gerr != nil {
+			c.log(gerr)
+			return
+		}
+		if !found || cur.Attempt != row.Attempt || cur.State != store.CaptchaFailing {
+			return
+		}
 		sanctioned, serr := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
 		if serr != nil {
 			c.log(serr)

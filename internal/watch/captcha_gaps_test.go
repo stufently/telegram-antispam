@@ -292,6 +292,25 @@ func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
 	}
 }
 
+// The sweep reads its rows in one batch, so a row may be cancelled by an admin
+// before its turn comes.
+func TestCaptchaReleaseSkipsRowCancelledMeanwhile(t *testing.T) {
+	e := newCap(t)
+	e.port.RestrictErr = errors.New("connection lost")
+	gate := &unrestrictGate{Port: e.port, err: errors.New("connection lost")}
+	e.c.Port = gate
+	e.join(7, "Ada")
+	stale := e.row(7)
+	if out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50}); err != nil || out != CaptchaCancelledByAdmin {
+		t.Fatal(out, err)
+	}
+	gate.err = nil
+	e.c.fail(context.Background(), stale)
+	if called(e.calls(), "UnrestrictMember") {
+		t.Fatal("lifted the admin's restriction")
+	}
+}
+
 func TestJoinRequestSweepHonoursGateNow(t *testing.T) {
 	t.Run("chat captcha off", func(t *testing.T) {
 		e := newCap(t)
