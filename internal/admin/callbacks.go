@@ -373,7 +373,11 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 		forgot := h.forgetEnforcedSpam(inc)
 		h.dropTokens(inc.ID)
 		h.dropEnforcedTokens(inc.ID)
-		return joinReply("lifted (not learned)", lifted, forgot), nil
+		label := "lifted (not learned)"
+		if strings.HasPrefix(lifted, keptPrefix) {
+			label = "not learned"
+		}
+		return joinReply(label, lifted, forgot), nil
 
 	case ActEnforce:
 		if h.enforcer == nil {

@@ -23,12 +23,6 @@ type Config struct {
 // sort it in place, so each call must return a new one.
 type fetchFn func(ctx context.Context, url string, have version) ([]int64, version, error)
 
-// delta is what one delta refresh added on top of the full list.
-type delta struct {
-	at  time.Time
-	ids []int64
-}
-
 // Blocklist holds the current LOLS snapshot behind an atomic pointer so
 // a background syncer can swap it race-free while readers (e.g. the
 // moderation cascade) look up user IDs concurrently.
@@ -40,7 +34,9 @@ type Blocklist struct {
 	// of the last-good full list and the deltas accumulated on top of it.
 	refreshMu sync.Mutex
 	full      version // of the full list in the snapshot; guarded by refreshMu
-	deltas    []delta // merged since that list was published; guarded by refreshMu
+	// deltas holds the ids delta refreshes reported since that list was
+	// published, each with the time it was last reported; guarded by refreshMu.
+	deltas map[int64]time.Time
 
 	cfg    Config
 	fetch  fetchFn

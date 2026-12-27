@@ -332,6 +332,55 @@ func (p waitingPort) UnrestrictMember(ctx context.Context, _, _ int64) error {
 	}
 }
 
+// movingStore moves the row on between an admin change's read and its write.
+type movingStore struct {
+	*store.DB
+	move func()
+}
+
+func (s *movingStore) TransitionCaptcha(chatID, userID, attempt int64, from []string, to string) (store.CaptchaRow, bool, error) {
+	if move := s.move; move != nil {
+		s.move = nil
+		move()
+	}
+	return s.DB.TransitionCaptcha(chatID, userID, attempt, from, to)
+}
+
+func TestCaptchaAdminChangeSurvivesConcurrentMove(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	e.c.Store = &movingStore{DB: e.db, move: func() {
+		if _, ok, err := e.db.FailCaptcha(capChat, 7, 1, []string{store.CaptchaChallenged}, "unrestrict"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}}
+	out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+	if err != nil || out != CaptchaCancelledByAdmin || e.row(7).State != store.CaptchaCancelled {
+		t.Fatal(out, err, e.row(7).State)
+	}
+}
+
+// Two lifts of one mute could end at different times, and the later one would
+// undo what an admin did in between.
+func TestCaptchaLiftsOnce(t *testing.T) {
+	e := newCap(t)
+	e.seedDue("button", store.CaptchaPassing, "", 0)
+	port := waitingPort{Port: e.port, started: make(chan struct{})}
+	e.c.Port = port
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { first <- e.c.liftMute(ctx, e.row(7), store.CaptchaPassing) }()
+	<-port.started
+	e.sweep()
+	if row := e.row(7); row.State != store.CaptchaPassing || row.Tries != 0 {
+		t.Fatalf("second lift touched the row: %+v", row)
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
 // An admin's change also stops a lift that is already waiting to be sent.
 func TestCaptchaAdminChangeStopsWaitingLift(t *testing.T) {
 	for _, tt := range []struct{ name, state, action string }{

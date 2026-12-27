@@ -249,7 +249,7 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 	// enforce of a dry-run incident may have muted the user while the row
 	// still reads dry_run=1 with a placeholder action.
 	err := db.Read().QueryRow(`SELECT 1 FROM incidents i
-		WHERE i.chat_id=? AND i.user_id=? AND i.created_at>=?
+		WHERE i.chat_id=? AND i.user_id=? AND `+sanctionedAt("i.id")+`>=?
 		  AND (i.decision=? OR i.state=? OR (
 		    i.dry_run=0 AND i.state IN (?,?,?,?,?)
 		    AND EXISTS (

@@ -379,3 +379,38 @@ func TestRunRetriesFailedFullRefreshSoon(t *testing.T) {
 		}
 	})
 }
+
+// An id reported every hour takes one entry, and its last report decides
+// whether a new full list covers it.
+func TestDeltaIDsKeepTheirLastReport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := New()
+		b.cfg = Config{LolsFullURL: "lols", LolsDeltaURL: "delta"}
+		ctx := context.Background()
+		var published time.Time
+		b.fetch = func(_ context.Context, url string, _ version) ([]int64, version, error) {
+			if url == "lols" {
+				return []int64{1}, version{lastModified: published.UTC().Format(http.TimeFormat)}, nil
+			}
+			return []int64{10}, version{}, nil
+		}
+		for i := range 3 {
+			if err := b.RefreshDelta(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if i == 1 {
+				published = time.Now().Add(30 * time.Minute)
+			}
+			time.Sleep(time.Hour)
+		}
+		if len(b.deltas) != 1 {
+			t.Fatalf("%d delta entries for one id", len(b.deltas))
+		}
+		if err := b.RefreshFull(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !b.Listed(10) || !b.Listed(1) {
+			t.Fatal("a ban reported after the list was published is gone")
+		}
+	})
+}

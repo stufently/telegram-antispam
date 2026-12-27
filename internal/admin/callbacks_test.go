@@ -600,8 +600,10 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 		old    func(*sanction)
 		other  func(*sanction)
 		before bool // the other sanction is the earlier one
-		// apply sanctions the other card an hour after the pressed one was.
-		apply func(db *store.DB, id int64) error
+		// apply sanctions the other card, applyAfter seconds after the
+		// pressed one was.
+		apply      func(db *store.DB, id int64) error
+		applyAfter int
 		// captchaAt mutes the member for a captcha, relative to the moment
 		// the pressed card's sanction was applied.
 		captchaAt   time.Duration
@@ -615,15 +617,16 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 		{name: "later sanction of unknown outcome", other: func(s *sanction) { s.state, s.dryRun = domain.StateSanctionUnknown, true }},
 		{name: "old sanction of unknown outcome", old: func(s *sanction) { s.state = domain.StateSanctionUnknown }},
 		{name: "later ban of the same channel", old: setChannel(channel), other: setChannel(channel)},
-		{name: "older card enforced later", before: true, other: dryRun, apply: enforce},
-		{name: "older card enforced later and confirmed", before: true, other: dryRun, apply: func(db *store.DB, id int64) error {
+		{name: "older card enforced later", before: true, other: dryRun, apply: enforce, applyAfter: 3600},
+		{name: "older card enforced in the same second", before: true, other: dryRun, apply: enforce},
+		{name: "older card enforced later and confirmed", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
 			_, _, err := db.RecordDecision(id, string(ActConfirmSpam))
 			return errors.Join(enforce(db, id), db.DeleteEnforcedTokens(id), err)
 		}},
-		{name: "older card enforced later without an answer", before: true, other: dryRun, apply: func(db *store.DB, id int64) error {
+		{name: "older card enforced later without an answer", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
 			return db.MarkSanctionUnknown(id, domain.ActionDeleteMute)
 		}},
-		{name: "older card taken over by /spam later", before: true, other: dryRun, apply: func(db *store.DB, id int64) error {
+		{name: "older card taken over by /spam later", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
 			return db.FinishManualOverride(id, domain.Verdict{Action: domain.ActionDeleteMute}, true)
 		}},
 		{name: "later captcha mute", other: func(s *sanction) { s.user = 8 }, captchaAt: time.Hour, captchaMode: "button"},
@@ -652,7 +655,15 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 							t.Fatal(err)
 						}
 						if err := db.Write(func(tx *sql.Tx) error {
-							_, err := tx.Exec("UPDATE enforced_tokens SET created_at=created_at+3600")
+							_, err := tx.Exec("UPDATE enforced_tokens SET created_at=created_at+?", tt.applyAfter)
+							return err
+						}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if tt.apply == nil {
+						if err := db.Write(func(tx *sql.Tx) error {
+							_, err := tx.Exec("UPDATE incidents SET created_at=created_at-3600 WHERE id=?", other)
 							return err
 						}); err != nil {
 							t.Fatal(err)
@@ -682,6 +693,9 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 				h := NewHandler(port, db, map[int64]bool{7: true})
 				if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(act, strconv.FormatInt(id, 10)), PresserID: 7}); err != nil {
 					t.Fatal(err)
+				}
+				if strings.Contains(port.answer, "lifted (not learned)") && !tt.lifted {
+					t.Fatalf("toast %q claims a lift", port.answer)
 				}
 				lifted := slices.ContainsFunc(port.Calls(), func(c string) bool {
 					return c == "UnbanMember" || c == "UnrestrictMember" || c == "UnbanSenderChat"

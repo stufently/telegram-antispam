@@ -88,7 +88,7 @@ type Captcha struct {
 
 	mu       sync.Mutex
 	inflight map[captchaPair]struct{}
-	lifts    map[*context.CancelFunc]captchaPair // running liftMute calls
+	lifts    map[captchaPair]context.CancelFunc // running liftMute calls
 	wg       sync.WaitGroup
 }
 
@@ -180,8 +180,13 @@ func (c *Captcha) untrack(chatID, userID int64) {
 	delete(c.inflight, captchaPair{chatID, userID})
 }
 
-// errLiftCancelled reports that the row stopped waiting for its lift.
-var errLiftCancelled = errors.New("captcha: lift cancelled")
+var (
+	// errLiftCancelled reports that the row stopped waiting for its lift.
+	errLiftCancelled = errors.New("captcha: lift cancelled")
+	// errLiftRunning reports that another call is lifting the same mute. A
+	// second one could outlive the row and undo an admin's later restriction.
+	errLiftRunning = errors.New("captcha: lift already running")
+)
 
 // liftMute removes the captcha mute while row is still in the state the caller
 // read. The call may wait long for the queue or a 429, and an admin may
@@ -190,15 +195,20 @@ var errLiftCancelled = errors.New("captcha: lift cancelled")
 func (c *Captcha) liftMute(ctx context.Context, row store.CaptchaRow, state string) error {
 	lctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	pair := captchaPair{row.ChatID, row.UserID}
 	c.mu.Lock()
-	if c.lifts == nil {
-		c.lifts = map[*context.CancelFunc]captchaPair{}
+	if _, running := c.lifts[pair]; running {
+		c.mu.Unlock()
+		return errLiftRunning
 	}
-	c.lifts[&cancel] = captchaPair{row.ChatID, row.UserID}
+	if c.lifts == nil {
+		c.lifts = map[captchaPair]context.CancelFunc{}
+	}
+	c.lifts[pair] = cancel
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		delete(c.lifts, &cancel)
+		delete(c.lifts, pair)
 		c.mu.Unlock()
 	}()
 
@@ -216,13 +226,18 @@ func (c *Captcha) liftMute(ctx context.Context, row store.CaptchaRow, state stri
 	return err
 }
 
-func (c *Captcha) cancelLifts(chatID, userID int64) {
+func (c *Captcha) cancelLift(chatID, userID int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for cancel, pair := range c.lifts {
-		if pair == (captchaPair{chatID, userID}) {
-			(*cancel)()
-		}
+	if cancel, ok := c.lifts[captchaPair{chatID, userID}]; ok {
+		cancel()
+	}
+}
+
+// retryLift schedules another try unless the row is settled or in other hands.
+func (c *Captcha) retryLift(row store.CaptchaRow, err error) {
+	if !errors.Is(err, errLiftCancelled) && !errors.Is(err, errLiftRunning) {
+		c.retry(row, err)
 	}
 }
 
@@ -389,20 +404,33 @@ func (c *Captcha) noteRestrictAfterCancel(chatID, userID int64) {
 	c.count(CaptchaRestrictAfterCancel)
 }
 
+// OnMemberChange cancels a captcha whose member an admin has just changed. The
+// sweep may move the row between the read and the write, so a lost write is
+// tried again on the new state; a captcha has fewer states than tries.
 func (c *Captcha) OnMemberChange(ctx context.Context, ch telegram.MemberChange) (CaptchaOutcome, error) {
+	for range 4 {
+		out, moved, err := c.cancelByAdmin(ctx, ch)
+		if !moved {
+			return out, err
+		}
+	}
+	return CaptchaSkip, nil
+}
+
+func (c *Captcha) cancelByAdmin(ctx context.Context, ch telegram.MemberChange) (out CaptchaOutcome, moved bool, err error) {
 	row, found, err := c.Store.GetCaptcha(ch.ChatID, ch.UserID)
 	if err != nil {
-		return CaptchaError, err
+		return CaptchaError, false, err
 	}
 	// A pending release is cancelled too: its retry would undo a restriction the
 	// admin has just set by hand.
 	releasing := (row.State == store.CaptchaFailing && row.FailAction == "unrestrict") ||
 		(row.State == store.CaptchaPassing && row.Mode != "join_request")
 	if !found || (row.State != store.CaptchaNew && row.State != store.CaptchaChallenged && !releasing) {
-		return CaptchaSkip, nil
+		return CaptchaSkip, false, nil
 	}
 	if ch.ActorID == c.SelfID || ch.ActorID == ch.UserID {
-		return CaptchaSkip, nil
+		return CaptchaSkip, false, nil
 	}
 	from := []string{store.CaptchaNew, store.CaptchaChallenged}
 	if releasing {
@@ -410,14 +438,14 @@ func (c *Captcha) OnMemberChange(ctx context.Context, ch telegram.MemberChange) 
 	}
 	updated, ok, err := c.Store.TransitionCaptcha(ch.ChatID, ch.UserID, row.Attempt, from, store.CaptchaCancelled)
 	if err != nil {
-		return CaptchaError, err
+		return CaptchaError, false, err
 	}
 	if !ok {
-		return CaptchaSkip, nil
+		return CaptchaSkip, true, nil
 	}
-	c.cancelLifts(ch.ChatID, ch.UserID)
+	c.cancelLift(ch.ChatID, ch.UserID)
 	c.deleteIDs(ctx, updated)
-	return CaptchaCancelledByAdmin, nil
+	return CaptchaCancelledByAdmin, false, nil
 }
 
 func (c *Captcha) OnPress(ctx context.Context, p CaptchaPress) (CaptchaOutcome, error) {
@@ -674,9 +702,7 @@ func (c *Captcha) sweepPassing(ctx context.Context, row store.CaptchaRow) {
 		return
 	}
 	if err := c.liftMute(ctx, row, store.CaptchaPassing); err != nil {
-		if !errors.Is(err, errLiftCancelled) {
-			c.retry(row, err)
-		}
+		c.retryLift(row, err)
 		return
 	}
 	updated, ok, terr := c.Store.TransitionCaptcha(row.ChatID, row.UserID, row.Attempt, []string{store.CaptchaPassing}, store.CaptchaPassed)
@@ -712,9 +738,7 @@ func (c *Captcha) fail(ctx context.Context, row store.CaptchaRow) {
 			return
 		}
 		if err := c.liftMute(ctx, row, store.CaptchaFailing); err != nil {
-			if !errors.Is(err, errLiftCancelled) {
-				c.retry(row, err)
-			}
+			c.retryLift(row, err)
 			return
 		}
 		c.finishFail(row, store.CaptchaCancelled, CaptchaReleased)

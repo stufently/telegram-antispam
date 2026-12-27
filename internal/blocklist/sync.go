@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -39,14 +40,10 @@ func (b *Blocklist) RefreshFull(ctx context.Context) error {
 	// A new full list supersedes the deltas fetched before it was published.
 	// Without a publication time that means all of them.
 	published, err := http.ParseTime(ver.lastModified)
-	b.deltas = slices.DeleteFunc(b.deltas, func(d delta) bool {
-		return err != nil || !d.at.After(published)
+	maps.DeleteFunc(b.deltas, func(_ int64, at time.Time) bool {
+		return err != nil || !at.After(published)
 	})
-	set := newOwnedSet(ids)
-	for _, d := range b.deltas {
-		set = set.withExtra(d.ids)
-	}
-	b.Swap(set)
+	b.Swap(newOwnedSet(ids).withExtra(slices.Collect(maps.Keys(b.deltas))))
 	b.full = ver
 	return nil
 }
@@ -62,7 +59,13 @@ func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b.deltas = append(b.deltas, delta{at: time.Now(), ids: ids})
+	if b.deltas == nil {
+		b.deltas = map[int64]time.Time{}
+	}
+	now := time.Now()
+	for _, id := range ids {
+		b.deltas[id] = now
+	}
 	b.Swap(b.current().withExtra(ids))
 	return nil
 }

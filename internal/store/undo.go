@@ -134,7 +134,8 @@ func (db *DB) RecordDecision(incidentID int64, decision string) (claimed bool, e
 // restriction per member, so lifting the older sanction would lift the later
 // one with it. A sanction counts while it stands: until its own card lifts it,
 // for good once a moderator confirmed it as spam, and for a captcha until the
-// captcha releases the member.
+// captcha releases the member. Times are in seconds, so two sanctions of the
+// same second each hold the member until both cards are decided.
 func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 	var (
 		id       int64
@@ -143,7 +144,7 @@ func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 	err := db.Read().QueryRow(`
 SELECT i.id, i.decision FROM incidents i JOIN audit a ON a.incident_id=i.id
 WHERE i.chat_id=?1 AND i.sender_chat_id=?2 AND (?2!=0 OR i.user_id=?3)
-  AND (`+sanctionedAt("i.id")+`, i.id) > (`+sanctionedAt("?4")+`, ?4)
+  AND i.id != ?4 AND `+sanctionedAt("i.id")+` >= `+sanctionedAt("?4")+`
   AND i.decision NOT IN ('fp','lift')
   AND a.action IN (?5,?6,?7)
   AND (i.state=?8 OR (i.dry_run=0 AND i.state IN (?9,?10,?11)))
@@ -167,7 +168,7 @@ ORDER BY `+sanctionedAt("i.id")+` DESC, i.id DESC LIMIT 1`,
 SELECT 1 FROM captcha_challenges
 WHERE chat_id=? AND user_id=? AND mode!='join_request'
   AND (state IN (?,?) OR (state IN (?,?) AND fail_action='keep_muted'))
-  AND created_at > `+sanctionedAt("?"),
+  AND created_at >= `+sanctionedAt("?"),
 		inc.ChatID, inc.UserID, CaptchaNew, CaptchaChallenged, CaptchaFailing, CaptchaFailed, inc.ID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
