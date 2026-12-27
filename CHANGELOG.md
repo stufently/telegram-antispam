@@ -24,6 +24,12 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   unrelated channels added up and the last one could be banned.
 - Captcha: when the answer to the joiner's mute is lost, the mute is lifted.
   It has no end date and the joiner had no button to press.
+- The unknown-subcommand error lists `gibberish-report` too.
+
+### Changed
+
+- A Telegram rate limit (429) is logged with its wait, which holds back every
+  outbound call.
 
 ## [0.29.2] - 2026-12-24
 

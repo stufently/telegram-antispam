@@ -108,6 +108,7 @@ func (d *Dispatcher) Run(ctx context.Context) {
 
 		if err := j.Run(ctx); err != nil {
 			if ra, ok := err.(RetryAfter); ok {
+				log.Printf("queue: Telegram rate limit on a call for chat %d, all outbound calls wait %ds", chat, ra.Seconds)
 				d.sleep(ctx, time.Duration(ra.Seconds)*time.Second)
 				if ctx.Err() != nil {
 					return
