@@ -63,6 +63,7 @@ type CaptchaStore interface {
 	SetCaptchaPrompt(chatID, userID, attempt, promptChatID int64, ephemeralID, messageID int, deadline int64) (store.CaptchaRow, error)
 	DueCaptchas(now int64, limit int) ([]store.CaptchaRow, error)
 	SanctionSince(chatID, userID, since int64) (bool, error)
+	EnforceRunning(chatID, userID int64) (bool, error)
 	TrustCount(chatID, userID int64) (int, error)
 	GetChat(chatID int64) (store.ChatRow, bool, error)
 }
@@ -184,6 +185,7 @@ var (
 	errLiftCancelled = errors.New("captcha: lift cancelled")
 	// errLiftSanctioned reports that the bot sanctioned the member meanwhile.
 	errLiftSanctioned = errors.New("captcha: member sanctioned")
+	errEnforceRunning = errors.New("captcha: a moderator is sanctioning the member")
 )
 
 // liftMute removes the captcha mute. The call may wait long for the queue or a
@@ -199,16 +201,30 @@ func (c *Captcha) liftMute(ctx context.Context, row store.CaptchaRow, state stri
 		if !found || cur.Attempt != row.Attempt || cur.State != state {
 			return errLiftCancelled
 		}
-		sanctioned, err := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
-		if err == nil && sanctioned {
-			return errLiftSanctioned
-		}
-		return err
+		return c.unsanctioned(row)
 	}
 	if err := guard(); err != nil {
 		return err
 	}
 	return c.Port.UnrestrictMember(telegram.WithGuard(ctx, guard), row.ChatID, row.UserID)
+}
+
+// unsanctioned returns an error when the bot restricted the member since the
+// captcha began, or may be doing so.
+func (c *Captcha) unsanctioned(row store.CaptchaRow) error {
+	sanctioned, err := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
+	if err != nil {
+		return err
+	}
+	if sanctioned {
+		return errLiftSanctioned
+	}
+	// The outcome decides: try again once it is known.
+	running, err := c.Store.EnforceRunning(row.ChatID, row.UserID)
+	if err == nil && running {
+		return errEnforceRunning
+	}
+	return err
 }
 
 // retryLift schedules another try, unless the row is settled or the next sweep
@@ -710,8 +726,9 @@ func (c *Captcha) fail(ctx context.Context, row store.CaptchaRow) {
 		c.giveUp(row)
 		return
 	}
-	switch row.FailAction {
-	case "unrestrict":
+	// Both end with the member free to write, which a sanction applied since
+	// the first try must prevent.
+	if row.FailAction == "unrestrict" || row.FailAction == "kick" {
 		sanctioned, serr := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
 		if serr != nil {
 			c.log(serr)
@@ -725,6 +742,9 @@ func (c *Captcha) fail(ctx context.Context, row store.CaptchaRow) {
 			}
 			return
 		}
+	}
+	switch row.FailAction {
+	case "unrestrict":
 		if err := c.liftMute(ctx, row, store.CaptchaFailing); err != nil {
 			c.retryLift(row, err)
 			return
@@ -735,8 +755,9 @@ func (c *Captcha) fail(ctx context.Context, row store.CaptchaRow) {
 			c.retry(row, err)
 			return
 		}
-		if err := c.Port.UnbanMember(ctx, row.ChatID, row.UserID); err != nil {
-			c.retry(row, err)
+		unban := telegram.WithGuard(ctx, func() error { return c.unsanctioned(row) })
+		if err := c.Port.UnbanMember(unban, row.ChatID, row.UserID); err != nil {
+			c.retryLift(row, err)
 			return
 		}
 		c.finishFail(row, store.CaptchaFailed, CaptchaFailedKick)

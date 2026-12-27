@@ -2,7 +2,9 @@ package watch
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -412,6 +414,52 @@ func TestCaptchaWaitingLiftIsRechecked(t *testing.T) {
 				t.Fatalf("calls %v, row %+v", e.calls(), row)
 			}
 		})
+	}
+}
+
+// An old card's Enforce may still be refused, so the captcha only waits for it.
+func TestCaptchaLiftWaitsForRunningEnforce(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed=%v", landed), func(t *testing.T) {
+			e := newCap(t)
+			id, _, err := e.db.InsertPending(capChat, 3, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.db.Write(func(tx *sql.Tx) error {
+				_, err := tx.Exec("UPDATE incidents SET created_at=1")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := e.db.RecordDecision(id, store.ManualOverrideClaim); err != nil {
+				t.Fatal(err)
+			}
+			e.seedDue("button", store.CaptchaPassing, "", 0)
+			e.sweep()
+			if row := e.row(7); row.State != store.CaptchaPassing || called(e.calls(), "UnrestrictMember") {
+				t.Fatalf("did not wait: %+v %v", row, e.calls())
+			}
+			if err := e.db.FinishManualOverride(id, domain.Verdict{Action: domain.ActionDeleteMute}, landed); err != nil {
+				t.Fatal(err)
+			}
+			e.clock = e.clock.Add(time.Hour)
+			e.sweep()
+			if called(e.calls(), "UnrestrictMember") == landed {
+				t.Fatalf("landed=%v, calls %v, row %+v", landed, e.calls(), e.row(7))
+			}
+		})
+	}
+}
+
+// kick is a ban and an unban, and a retry of it must not lift a moderator's ban.
+func TestCaptchaKickRetryKeepsLaterBan(t *testing.T) {
+	e := newCap(t)
+	e.seedDue("button", store.CaptchaFailing, "kick", 1)
+	e.sanction(7, domain.ActionBan)
+	e.sweep()
+	if row := e.row(7); row.State != store.CaptchaCancelled || called(e.calls(), "UnbanMember") {
+		t.Fatalf("calls %v, row %+v", e.calls(), row)
 	}
 }
 

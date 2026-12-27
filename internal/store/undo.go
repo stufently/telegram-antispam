@@ -134,8 +134,7 @@ func (db *DB) RecordDecision(incidentID int64, decision string) (claimed bool, e
 // restriction per member, so lifting the older sanction would lift the later
 // one with it. A sanction counts while it stands: until its own card lifts it,
 // for good once a moderator confirmed it as spam, and for a captcha until the
-// captcha releases the member. Times are in seconds, so two sanctions of the
-// same second each hold the member until both cards are decided.
+// captcha releases the member.
 func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 	var (
 		id       int64
@@ -144,11 +143,11 @@ func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 	err := db.Read().QueryRow(`
 SELECT i.id, i.decision FROM incidents i JOIN audit a ON a.incident_id=i.id
 WHERE i.chat_id=?1 AND i.sender_chat_id=?2 AND (?2!=0 OR i.user_id=?3)
-  AND i.id != ?4 AND `+sanctionedAt("i.id")+` >= `+sanctionedAt("?4")+`
+  AND (`+sanctionOrder("i.id")+`, i.id) > (`+sanctionOrder("?4")+`, ?4)
   AND i.decision NOT IN ('fp','lift')
   AND a.action IN (?5,?6,?7)
   AND (i.state=?8 OR (i.dry_run=0 AND i.state IN (?9,?10,?11)))
-ORDER BY `+sanctionedAt("i.id")+` DESC, i.id DESC LIMIT 1`,
+ORDER BY `+sanctionOrder("i.id")+` DESC, i.id DESC LIMIT 1`,
 		inc.ChatID, inc.SenderChatID, inc.UserID, inc.ID,
 		string(domain.ActionBan), string(domain.ActionMute), string(domain.ActionDeleteMute),
 		string(domain.StateSanctionUnknown),
@@ -168,7 +167,7 @@ ORDER BY `+sanctionedAt("i.id")+` DESC, i.id DESC LIMIT 1`,
 SELECT 1 FROM captcha_challenges
 WHERE chat_id=? AND user_id=? AND mode!='join_request'
   AND (state IN (?,?) OR (state IN (?,?) AND fail_action='keep_muted'))
-  AND created_at >= `+sanctionedAt("?"),
+  AND created_at*2 > `+sanctionOrder("?"),
 		inc.ChatID, inc.UserID, CaptchaNew, CaptchaChallenged, CaptchaFailing, CaptchaFailed, inc.ID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -179,10 +178,11 @@ WHERE chat_id=? AND user_id=? AND mode!='join_request'
 	return "captcha", nil
 }
 
-// sanctionedAt is the SQL for the time incident id was sanctioned: its creation,
-// unless stampSanction recorded a later one.
-func sanctionedAt(id string) string {
-	return "(SELECT COALESCE((SELECT created_at FROM enforced_tokens WHERE incident_id=x.id), x.created_at) FROM incidents x WHERE x.id=" + id + ")"
+// sanctionOrder is the SQL for when incident id was sanctioned, in half-seconds:
+// its creation, unless stampSanction recorded a later time. Within one second a
+// stamped sanction is the later one, because its incident already existed.
+func sanctionOrder(id string) string {
+	return "(SELECT COALESCE((SELECT created_at*2+1 FROM enforced_tokens WHERE incident_id=x.id), x.created_at*2) FROM incidents x WHERE x.id=" + id + ")"
 }
 
 // stampSanction records that a sanction was applied to an incident now, which

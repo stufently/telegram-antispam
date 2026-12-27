@@ -244,22 +244,21 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 	// mute or ban verdicts may still be in flight, so protect them as well
 	// as applied actions. evidence_failed means enforcement stopped before
 	// acting. A manual override claim is independently protected: it may
-	// already be applying a sanction while the old dry-run/action remains,
-	// and the card may be older than since. A lifted sanction holds nobody.
+	// already be applying a sanction while the old dry-run/action remains.
 	// sanction_unknown is protected on its own, for the same reason: a manual
 	// enforce of a dry-run incident may have muted the user while the row
 	// still reads dry_run=1 with a placeholder action.
 	err := db.Read().QueryRow(`SELECT 1 FROM incidents i
-		WHERE i.chat_id=? AND i.user_id=? AND i.decision NOT IN ('fp','lift')
-		  AND (i.decision=? OR (`+sanctionedAt("i.id")+`>=? AND (i.state=? OR (
+		WHERE i.chat_id=? AND i.user_id=? AND `+sanctionOrder("i.id")+`>=?*2
+		  AND (i.decision=? OR i.state=? OR (
 		    i.dry_run=0 AND i.state IN (?,?,?,?,?)
 		    AND EXISTS (
 		      SELECT 1 FROM audit a
 		      WHERE a.incident_id=i.id AND a.action IN (?,?,?)
 		    )
-		  ))))
+		  ))
 		LIMIT 1`,
-		chatID, userID, ManualOverrideClaim, since, string(domain.StateSanctionUnknown),
+		chatID, userID, since, ManualOverrideClaim, string(domain.StateSanctionUnknown),
 		string(domain.StatePending), string(domain.StateEvidenced),
 		string(domain.StateActed), string(domain.StateCleaned), string(domain.StateDone),
 		string(domain.ActionDeleteMute), string(domain.ActionMute), string(domain.ActionBan)).Scan(&one)
@@ -270,6 +269,16 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// EnforceRunning reports whether a moderator's sanction of the member is being
+// applied right now. SanctionSince sees it on an older card only once it landed,
+// and until then nobody knows whether the member ends up muted.
+func (db *DB) EnforceRunning(chatID, userID int64) (bool, error) {
+	var running bool
+	err := db.Read().QueryRow("SELECT EXISTS (SELECT 1 FROM incidents WHERE chat_id=? AND user_id=? AND decision=?)",
+		chatID, userID, ManualOverrideClaim).Scan(&running)
+	return running, err
 }
 
 func nowUnix() int64 {
