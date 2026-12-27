@@ -19,6 +19,9 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 - A failed full LOLS refresh is retried after 15 minutes instead of a whole
   `full_refresh`. A bot started during a LOLS outage used to run for 6 hours
   with little more than the hourly deltas.
+- Short-message and duplicate flood count each channel separately. Telegram
+  gives all channels posting in a group one service user id, so messages of
+  unrelated channels added up and the last one could be banned.
 
 ## [0.29.2] - 2026-12-24
 

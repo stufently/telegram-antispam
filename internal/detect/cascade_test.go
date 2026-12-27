@@ -698,3 +698,30 @@ func TestCascadeDecide_GoogleMapsExceptionIsNotWholesale(t *testing.T) {
 		t.Fatalf("Maps exception must still reach Bayes/LLM borderline, got %+v", v.Signals)
 	}
 }
+
+// Every channel posting in a group arrives with the same service UserID.
+func TestCascadeDecide_FloodWindowsArePerChannel(t *testing.T) {
+	c := Cascade{
+		Trust:         &fakeTrustSource{counts: map[[2]int64]int{}},
+		Hist:          NewMemHistory(),
+		Behavior:      BehaviorCfg{ShortLen: 10, ShortFloodThreshold: 3, ShortWindow: time.Minute, DupThreshold: 3, DupWindow: time.Minute},
+		DefaultAction: domain.ActionBan,
+	}
+	post := func(channel int64) bool {
+		_, hit := c.Decide(domain.Message{
+			ChatID: -100,
+			Sender: domain.Sender{Kind: domain.SenderExternalChannel, UserID: 136817688, SenderChatID: channel},
+			Text:   "+",
+		}, false)
+		return hit
+	}
+	for _, channel := range []int64{-1001, -1002, -1003} {
+		if post(channel) {
+			t.Fatalf("channel %d sanctioned for its first message", channel)
+		}
+	}
+	post(-1003)
+	if !post(-1003) {
+		t.Fatal("a flood from one channel must still be caught")
+	}
+}
