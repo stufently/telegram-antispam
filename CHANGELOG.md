@@ -23,7 +23,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   gives all channels posting in a group one service user id, so messages of
   unrelated channels added up and the last one could be banned.
 - Captcha: when the answer to the joiner's mute is lost, the mute is lifted.
-  It has no end date and the joiner had no button to press.
+  It has no end date and the joiner had no button to press. A change an admin
+  makes to the member now also cancels a lift that is still being retried.
 - The unknown-subcommand error lists `gibberish-report` too.
 
 ### Changed
