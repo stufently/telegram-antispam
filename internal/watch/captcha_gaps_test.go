@@ -9,6 +9,7 @@ import (
 	"github.com/stufently/telegram-antispam/internal/config"
 	"github.com/stufently/telegram-antispam/internal/domain"
 	"github.com/stufently/telegram-antispam/internal/store"
+	"github.com/stufently/telegram-antispam/internal/telegram"
 )
 
 // captchaSpy counts the store calls a press is not allowed to make, and can
@@ -240,16 +241,27 @@ func TestCaptchaCallbackMalformedAttempt(t *testing.T) {
 
 func TestCaptchaRestrictErrorCancels(t *testing.T) {
 	e := newCap(t)
-	e.port.RestrictErr = errors.New("denied")
+	e.port.RestrictErr = telegram.Refused(errors.New("denied"))
 	if out := e.join(7, "Ada"); out != CaptchaChallenged {
 		t.Fatal(out)
 	}
-	if e.row(7).State != store.CaptchaCancelled || called(e.calls(), "SendCaptchaEphemeral") || called(e.calls(), "SendCaptchaMessage") || !e.saw(string(CaptchaError)) {
+	if e.row(7).State != store.CaptchaCancelled || called(e.calls(), "UnrestrictMember") || called(e.calls(), "SendCaptchaEphemeral") || called(e.calls(), "SendCaptchaMessage") || !e.saw(string(CaptchaError)) {
 		t.Fatal(e.row(7).State, e.calls(), e.countList())
 	}
 	e.port.RestrictErr = nil
 	if out := e.join(7, "Ada"); out != CaptchaChallenged || e.row(7).Attempt != 2 || e.row(7).State != store.CaptchaChallenged {
 		t.Fatal(out, e.row(7))
+	}
+}
+
+// A lost answer may hide a mute with no end date, so it has to be lifted: the
+// joiner never got a button to do it.
+func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
+	e := newCap(t)
+	e.port.RestrictErr = errors.New("connection lost")
+	e.join(7, "Ada")
+	if !called(e.calls(), "UnrestrictMember") || e.row(7).State != store.CaptchaCancelled {
+		t.Fatal(e.row(7).State, e.calls())
 	}
 }
 

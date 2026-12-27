@@ -258,6 +258,18 @@ func (c *Captcha) OnJoin(ctx context.Context, ev telegram.JoinEvent, displayName
 func (c *Captcha) challenge(ctx context.Context, ev telegram.JoinEvent, attempt int64, pol config.CaptchaPolicy, displayName string) {
 	defer c.untrack(ev.ChatID, ev.UserID)
 	if err := c.Port.RestrictMember(ctx, ev.ChatID, ev.UserID, telegram.Perms{CanSend: false}, 0); err != nil {
+		if !errors.Is(err, telegram.ErrRefused) {
+			// No answer from Telegram: the mute may be in place, and it has no
+			// end date. Lift it now, or from the sweep if that fails too.
+			c.log(err)
+			failed, ok, ferr := c.Store.FailCaptcha(ev.ChatID, ev.UserID, attempt, []string{store.CaptchaNew}, "unrestrict")
+			if ferr != nil {
+				c.log(ferr)
+			} else if ok {
+				c.fail(ctx, failed)
+			}
+			return
+		}
 		if _, _, terr := c.Store.TransitionCaptcha(ev.ChatID, ev.UserID, attempt, []string{store.CaptchaNew}, store.CaptchaCancelled); terr != nil {
 			log.Printf("captcha: %v", terr)
 		}
