@@ -648,6 +648,7 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 			t.Run(tt.name+"/"+string(act), func(t *testing.T) {
 				db := newMigrated(t)
 				defer db.Close()
+				now := time.Now().Unix()
 				if tt.before {
 					other := insert(t, db, 54, base(tt.other))
 					if tt.apply != nil {
@@ -655,7 +656,7 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 							t.Fatal(err)
 						}
 						if err := db.Write(func(tx *sql.Tx) error {
-							_, err := tx.Exec("UPDATE enforced_tokens SET created_at=created_at+?", tt.applyAfter)
+							_, err := tx.Exec("UPDATE enforced_tokens SET created_at=?", now+int64(tt.applyAfter))
 							return err
 						}); err != nil {
 							t.Fatal(err)
@@ -675,7 +676,7 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 					insert(t, db, 56, base(tt.other))
 				}
 				if tt.captchaMode != "" {
-					at := time.Now().Add(tt.captchaAt).Unix()
+					at := now + int64(tt.captchaAt.Seconds())
 					row, _, err := db.BeginCaptcha(chat, user, at, at+600, tt.captchaMode)
 					if err != nil {
 						t.Fatal(err)
@@ -688,6 +689,12 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+				}
+				if err := db.Write(func(tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE incidents SET created_at=? WHERE id=?", now, id)
+					return err
+				}); err != nil {
+					t.Fatal(err)
 				}
 				port := &trustToastPort{Fake: fake.New()}
 				h := NewHandler(port, db, map[int64]bool{7: true})

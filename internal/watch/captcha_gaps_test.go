@@ -436,7 +436,9 @@ func TestCaptchaLiftWaitsForRunningEnforce(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.seedDue("button", store.CaptchaPassing, "", 0)
-			e.sweep()
+			for range captchaGiveUpTries + 1 {
+				e.due()
+			}
 			if row := e.row(7); row.State != store.CaptchaPassing || called(e.calls(), "UnrestrictMember") {
 				t.Fatalf("did not wait: %+v %v", row, e.calls())
 			}

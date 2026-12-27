@@ -212,27 +212,30 @@ func (c *Captcha) liftMute(ctx context.Context, row store.CaptchaRow, state stri
 // unsanctioned returns an error when the bot restricted the member since the
 // captcha began, or may be doing so.
 func (c *Captcha) unsanctioned(row store.CaptchaRow) error {
-	sanctioned, err := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
+	// Asked first: an Enforce that ends between the two reads has recorded its
+	// sanction by then, so the second read sees it.
+	running, err := c.Store.EnforceRunning(row.ChatID, row.UserID)
 	if err != nil {
 		return err
 	}
-	if sanctioned {
-		return errLiftSanctioned
-	}
-	// The outcome decides: try again once it is known.
-	running, err := c.Store.EnforceRunning(row.ChatID, row.UserID)
-	if err == nil && running {
+	if running {
 		return errEnforceRunning
+	}
+	sanctioned, err := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
+	if err == nil && sanctioned {
+		return errLiftSanctioned
 	}
 	return err
 }
 
-// retryLift schedules another try, unless the row is settled or the next sweep
-// will settle it for the sanction.
+// retryLift counts a failed try and schedules another. A row that is settled,
+// sanctioned or waiting for an Enforce did not fail: the next sweep reads it
+// again, and the wait must not use up the tries.
 func (c *Captcha) retryLift(row store.CaptchaRow, err error) {
-	if !errors.Is(err, errLiftCancelled) && !errors.Is(err, errLiftSanctioned) {
-		c.retry(row, err)
+	if errors.Is(err, errLiftCancelled) || errors.Is(err, errLiftSanctioned) || errors.Is(err, errEnforceRunning) {
+		return
 	}
+	c.retry(row, err)
 }
 
 func (c *Captcha) gate(chatID int64) (CaptchaOutcome, config.CaptchaPolicy, error) {
