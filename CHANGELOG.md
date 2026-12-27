@@ -8,6 +8,18 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+### Fixed
+
+- Bans received from the hourly LOLS delta no longer disappear at the next full
+  refresh. LOLS publishes the full list about once a day while the bot re-reads
+  it every `blocklist.full_refresh` (6h), so each re-read of the same list
+  dropped the bans added since. A delta now stays until a full list published
+  after it arrives. An unchanged list (HTTP 304) is no longer downloaded: about
+  125 MB instead of 500 MB a day.
+- A failed full LOLS refresh is retried after 15 minutes instead of a whole
+  `full_refresh`. A bot started during a LOLS outage used to run for 6 hours
+  with little more than the hourly deltas.
+
 ## [0.29.2] - 2026-12-24
 
 ### Fixed

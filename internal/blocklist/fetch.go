@@ -4,11 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 )
+
+// errNotModified is FetchIDs' answer for a list that is still the version the
+// caller named (HTTP 304).
+var errNotModified = errors.New("not modified")
+
+// version identifies one published copy of a list by its HTTP validators.
+// The zero value names none, so the request is unconditional.
+type version struct{ etag, lastModified string }
 
 // ParseIDs scans r line by line, trimming whitespace and parsing each line
 // as a base-10 int64. Blank lines and lines that fail to parse are skipped
@@ -43,11 +52,18 @@ func ParseIDs(r io.Reader, sizeHint int) ([]int64, error) {
 // FetchIDs GETs url with the given context and client, and parses the
 // response body as a newline-delimited list of int64 ids. The caller
 // supplies the *http.Client so the timeout is injectable/testable. sizeHint is
-// passed on to ParseIDs.
-func FetchIDs(ctx context.Context, client *http.Client, url string, sizeHint int) ([]int64, error) {
+// passed on to ParseIDs. have is the version the caller already holds: if it is
+// still current the body is not downloaded and the error is errNotModified.
+func FetchIDs(ctx context.Context, client *http.Client, url string, have version, sizeHint int) ([]int64, version, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("blocklist fetch %s: %w", url, err)
+		return nil, version{}, fmt.Errorf("blocklist fetch %s: %w", url, err)
+	}
+	if have.etag != "" {
+		req.Header.Set("If-None-Match", have.etag)
+	}
+	if have.lastModified != "" {
+		req.Header.Set("If-Modified-Since", have.lastModified)
 	}
 	// Set an explicit User-Agent: some CDNs in front of the blocklist hosts
 	// reject the default Go-http-client UA (which would come back as a non-2xx
@@ -56,13 +72,17 @@ func FetchIDs(ctx context.Context, client *http.Client, url string, sizeHint int
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("blocklist fetch %s: %w", url, err)
+		return nil, version{}, fmt.Errorf("blocklist fetch %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotModified && have != (version{}) {
+		return nil, have, errNotModified
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("blocklist fetch %s: status %d", url, resp.StatusCode)
+		return nil, version{}, fmt.Errorf("blocklist fetch %s: status %d", url, resp.StatusCode)
 	}
 
-	return ParseIDs(resp.Body, sizeHint)
+	ids, err := ParseIDs(resp.Body, sizeHint)
+	return ids, version{etag: resp.Header.Get("ETag"), lastModified: resp.Header.Get("Last-Modified")}, err
 }
