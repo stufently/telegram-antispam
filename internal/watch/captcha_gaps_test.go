@@ -316,6 +316,50 @@ func TestCaptchaAdminChangeKeepsPendingKick(t *testing.T) {
 	}
 }
 
+// waitingPort holds the lift the way the outgoing queue or a 429 does.
+type waitingPort struct {
+	telegram.Port
+	started chan struct{}
+}
+
+func (p waitingPort) UnrestrictMember(ctx context.Context, _, _ int64) error {
+	close(p.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return nil
+	}
+}
+
+// An admin's change also stops a lift that is already waiting to be sent.
+func TestCaptchaAdminChangeStopsWaitingLift(t *testing.T) {
+	for _, tt := range []struct{ name, state, action string }{
+		{"release", store.CaptchaFailing, "unrestrict"},
+		{"passed", store.CaptchaPassing, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newCap(t)
+			e.seedDue("button", tt.state, tt.action, 0)
+			port := waitingPort{Port: e.port, started: make(chan struct{})}
+			e.c.Port = port
+			swept := make(chan error, 1)
+			go func() { _, err := e.c.Sweep(context.Background()); swept <- err }()
+			<-port.started
+			out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+			if err != nil || out != CaptchaCancelledByAdmin {
+				t.Fatal(out, err)
+			}
+			if err := <-swept; err != nil {
+				t.Fatal(err)
+			}
+			if row := e.row(7); row.State != store.CaptchaCancelled || row.Tries != 0 || e.saw(string(CaptchaReleased)) || e.saw(string(CaptchaPassed)) || e.saw(string(CaptchaError)) {
+				t.Fatal(row, e.countList())
+			}
+		})
+	}
+}
+
 // The sweep reads its rows in one batch, so a row may be cancelled by an admin
 // before its turn comes.
 func TestCaptchaReleaseSkipsRowCancelledMeanwhile(t *testing.T) {

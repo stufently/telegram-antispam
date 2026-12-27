@@ -26,10 +26,12 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   unrelated channels added up and the last one could be banned.
 - Captcha: when the answer to the joiner's mute is lost, the mute is lifted.
   It has no end date and the joiner had no button to press. A change an admin
-  makes to the member now also cancels a lift that is still being retried.
+  makes to the member now also cancels a lift that is being retried or is
+  waiting in the outgoing queue, also after the button was pressed.
 - `False positive` and `Lift` on an old card no longer lift a sanction the bot
-  applied to the same author later for another message, nor a captcha mute. The
-  reply names the card that still holds; lifting that one frees the author.
+  applied to the same author later for another message, nor a later captcha
+  mute. The reply names the card that still holds; lifting that one frees the
+  author, unless it was confirmed as spam: then lift the restriction by hand.
   A restriction an admin set by hand in Telegram is still not recognized.
 - The unknown-subcommand error lists `gibberish-report` too.
 

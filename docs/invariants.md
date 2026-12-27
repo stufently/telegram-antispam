@@ -82,8 +82,10 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
   newer, unrelated sanction on the same user. The undo therefore asks
   `store.LaterSanction` first and leaves the member restricted while a later
   incident (or a running captcha) still holds: the decision, sample and training
-  stand, and the toast names the later card. Only a sanction its own card can
-  still lift may block, or the mute would have no way out. A restriction set by
+  stand, and the toast names the later card. A later card confirmed as spam blocks for
+  good, since a moderator decided so. The time of a sanction applied after the
+  incident was created is the `enforced_tokens` row (`stampSanction`), which
+  therefore outlives its tokens. A restriction set by
   hand in Telegram is not recorded and not seen. "Delete evidence" is
   housekeeping, not a decision, and stays available afterwards.
 - Incidents persist the offending message's normalized TOKENS

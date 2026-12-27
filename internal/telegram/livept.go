@@ -265,6 +265,12 @@ func submitSync[T any](ctx context.Context, disp *queue.Dispatcher, chat int64, 
 	}
 	ch := make(chan res, 1)
 	disp.Submit(chat, queue.Job{Priority: prio, Run: func(dispatchCtx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			// The caller is gone, and it may have stopped the call because it
+			// must no longer happen: never start the request.
+			ch <- res{err: err}
+			return nil
+		}
 		// A queued request has two owners: the dispatcher lifecycle and the
 		// caller waiting for its result. Cancel the actual HTTP attempt when
 		// either ends; otherwise a caller can return while stale work continues
