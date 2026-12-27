@@ -495,7 +495,7 @@ func decisionLabel(decision string) string {
 	case ActConfirmSpam:
 		return "confirmed spam"
 	case ActLiftNoLearn:
-		return "lifted"
+		return "lift"
 	case ActEnforce:
 		return "enforced"
 	case store.ReviewRefreshClaim:

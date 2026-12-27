@@ -60,7 +60,8 @@ func TestSanctionSinceRespectsIncidentProgress(t *testing.T) {
 			}
 			for _, scope := range [][3]int64{{-101, 7, 1000}, {-100, 8, 1000}, {-100, 7, 1001}} {
 				got, err := db.SanctionSince(scope[0], scope[1], scope[2])
-				if err != nil || got {
+				// A claim is being applied now, whatever the card's age.
+				if want := tt.claim && scope[0] == -100 && scope[1] == 7; err != nil || got != want {
 					t.Fatalf("wrong scope %v matched: %v %v", scope, got, err)
 				}
 			}
@@ -95,5 +96,12 @@ func TestSanctionSinceCountsOldCardEnforcedNow(t *testing.T) {
 		if err := db.MarkIncidentEnforced(id, domain.ActionDeleteMute); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Once the card lifts it, the captcha may free the member again.
+	if _, _, err := db.RecordDecision(id, "lift"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.SanctionSince(-100, 7, 2000); err != nil || got {
+		t.Fatalf("lifted sanction still counts: %v %v", got, err)
 	}
 }

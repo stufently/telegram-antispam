@@ -244,21 +244,22 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 	// mute or ban verdicts may still be in flight, so protect them as well
 	// as applied actions. evidence_failed means enforcement stopped before
 	// acting. A manual override claim is independently protected: it may
-	// already be applying a sanction while the old dry-run/action remains.
+	// already be applying a sanction while the old dry-run/action remains,
+	// and the card may be older than since. A lifted sanction holds nobody.
 	// sanction_unknown is protected on its own, for the same reason: a manual
 	// enforce of a dry-run incident may have muted the user while the row
 	// still reads dry_run=1 with a placeholder action.
 	err := db.Read().QueryRow(`SELECT 1 FROM incidents i
-		WHERE i.chat_id=? AND i.user_id=? AND `+sanctionedAt("i.id")+`>=?
-		  AND (i.decision=? OR i.state=? OR (
+		WHERE i.chat_id=? AND i.user_id=? AND i.decision NOT IN ('fp','lift')
+		  AND (i.decision=? OR (`+sanctionedAt("i.id")+`>=? AND (i.state=? OR (
 		    i.dry_run=0 AND i.state IN (?,?,?,?,?)
 		    AND EXISTS (
 		      SELECT 1 FROM audit a
 		      WHERE a.incident_id=i.id AND a.action IN (?,?,?)
 		    )
-		  ))
+		  ))))
 		LIMIT 1`,
-		chatID, userID, since, ManualOverrideClaim, string(domain.StateSanctionUnknown),
+		chatID, userID, ManualOverrideClaim, since, string(domain.StateSanctionUnknown),
 		string(domain.StatePending), string(domain.StateEvidenced),
 		string(domain.StateActed), string(domain.StateCleaned), string(domain.StateDone),
 		string(domain.ActionDeleteMute), string(domain.ActionMute), string(domain.ActionBan)).Scan(&one)

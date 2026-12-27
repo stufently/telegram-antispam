@@ -88,7 +88,6 @@ type Captcha struct {
 
 	mu       sync.Mutex
 	inflight map[captchaPair]struct{}
-	lifts    map[captchaPair]context.CancelFunc // running liftMute calls
 	wg       sync.WaitGroup
 }
 
@@ -183,60 +182,39 @@ func (c *Captcha) untrack(chatID, userID int64) {
 var (
 	// errLiftCancelled reports that the row stopped waiting for its lift.
 	errLiftCancelled = errors.New("captcha: lift cancelled")
-	// errLiftRunning reports that another call is lifting the same mute. A
-	// second one could outlive the row and undo an admin's later restriction.
-	errLiftRunning = errors.New("captcha: lift already running")
+	// errLiftSanctioned reports that the bot sanctioned the member meanwhile.
+	errLiftSanctioned = errors.New("captcha: member sanctioned")
 )
 
-// liftMute removes the captcha mute while row is still in the state the caller
-// read. The call may wait long for the queue or a 429, and an admin may
-// restrict the member meanwhile: OnMemberChange then stops it. The call is
-// registered before the row is read again, so one of the two sees the other.
+// liftMute removes the captcha mute. The call may wait long for the queue or a
+// 429, so right before every attempt it checks that row is still in the state
+// the caller read, neither cancelled by an admin nor settled by another call,
+// and that no sanction needs the member muted.
 func (c *Captcha) liftMute(ctx context.Context, row store.CaptchaRow, state string) error {
-	lctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	pair := captchaPair{row.ChatID, row.UserID}
-	c.mu.Lock()
-	if _, running := c.lifts[pair]; running {
-		c.mu.Unlock()
-		return errLiftRunning
-	}
-	if c.lifts == nil {
-		c.lifts = map[captchaPair]context.CancelFunc{}
-	}
-	c.lifts[pair] = cancel
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.lifts, pair)
-		c.mu.Unlock()
-	}()
-
-	cur, found, err := c.Store.GetCaptcha(row.ChatID, row.UserID)
-	if err != nil {
+	guard := func() error {
+		cur, found, err := c.Store.GetCaptcha(row.ChatID, row.UserID)
+		if err != nil {
+			return err
+		}
+		if !found || cur.Attempt != row.Attempt || cur.State != state {
+			return errLiftCancelled
+		}
+		sanctioned, err := c.Store.SanctionSince(row.ChatID, row.UserID, row.CreatedAt)
+		if err == nil && sanctioned {
+			return errLiftSanctioned
+		}
 		return err
 	}
-	if !found || cur.Attempt != row.Attempt || cur.State != state {
-		return errLiftCancelled
+	if err := guard(); err != nil {
+		return err
 	}
-	err = c.Port.UnrestrictMember(lctx, row.ChatID, row.UserID)
-	if err != nil && lctx.Err() != nil && ctx.Err() == nil {
-		return errLiftCancelled
-	}
-	return err
+	return c.Port.UnrestrictMember(telegram.WithGuard(ctx, guard), row.ChatID, row.UserID)
 }
 
-func (c *Captcha) cancelLift(chatID, userID int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cancel, ok := c.lifts[captchaPair{chatID, userID}]; ok {
-		cancel()
-	}
-}
-
-// retryLift schedules another try unless the row is settled or in other hands.
+// retryLift schedules another try, unless the row is settled or the next sweep
+// will settle it for the sanction.
 func (c *Captcha) retryLift(row store.CaptchaRow, err error) {
-	if !errors.Is(err, errLiftCancelled) && !errors.Is(err, errLiftRunning) {
+	if !errors.Is(err, errLiftCancelled) && !errors.Is(err, errLiftSanctioned) {
 		c.retry(row, err)
 	}
 }
@@ -443,7 +421,6 @@ func (c *Captcha) cancelByAdmin(ctx context.Context, ch telegram.MemberChange) (
 	if !ok {
 		return CaptchaSkip, true, nil
 	}
-	c.cancelLift(ch.ChatID, ch.UserID)
 	c.deleteIDs(ctx, updated)
 	return CaptchaCancelledByAdmin, false, nil
 }
@@ -544,6 +521,17 @@ func (c *Captcha) decidePress(ctx context.Context, p CaptchaPress) (CaptchaOutco
 		lift = c.Port.ApproveJoinRequest(ctx, chatID, userID)
 	} else {
 		lift = c.liftMute(ctx, row, store.CaptchaPassing)
+	}
+	if errors.Is(lift, errLiftSanctioned) {
+		updated, moved, terr := c.Store.TransitionCaptcha(chatID, userID, attempt, []string{store.CaptchaPassing}, store.CaptchaCancelled)
+		if terr != nil {
+			return CaptchaError, captchaRestoreSoon, terr
+		}
+		if !moved {
+			return CaptchaExpired, "", nil
+		}
+		c.deleteIDs(ctx, updated)
+		return CaptchaCancelledSanction, "", nil
 	}
 	if lift != nil && !errors.Is(lift, errLiftCancelled) {
 		return CaptchaError, captchaRestoreSoon, lift

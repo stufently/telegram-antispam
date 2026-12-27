@@ -92,24 +92,26 @@ func TestMeUsesDispatcherRetries429AndCaches(t *testing.T) {
 	<-done
 }
 
-// A caller that stopped waiting must not have its queued request sent later.
-func TestSubmitSyncSkipsCancelledQueuedCall(t *testing.T) {
+// A 429 re-queues the call, and what it was for may be gone by the next try.
+func TestSubmitSyncAsksGuardBeforeEveryAttempt(t *testing.T) {
 	disp := queue.NewDispatcher(rate.NewLimiter(rate.Inf, 1), func(int64) *rate.Limiter { return nil })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	sent := false
-	if err := submitSyncErr(ctx, disp, -100, queue.PrioNormal, func(context.Context) error { sent = true; return nil }); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
 	dispatchCtx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go disp.Run(dispatchCtx)
-	// The second call is behind the first one in the queue.
-	if err := submitSyncErr(context.Background(), disp, -100, queue.PrioNormal, func(context.Context) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if sent {
-		t.Fatal("cancelled call was sent")
+	stale := errors.New("stale")
+	attempts := 0
+	ctx := WithGuard(context.Background(), func() error {
+		if attempts > 0 {
+			return stale
+		}
+		return nil
+	})
+	err := submitSyncErr(ctx, disp, -100, queue.PrioNormal, func(context.Context) error {
+		attempts++
+		return queue.RetryAfter{}
+	})
+	if !errors.Is(err, stale) || attempts != 1 {
+		t.Fatalf("err=%v attempts=%d, want the guard to stop the retry", err, attempts)
 	}
 }
 

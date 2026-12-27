@@ -319,17 +319,20 @@ func TestCaptchaAdminChangeKeepsPendingKick(t *testing.T) {
 // waitingPort holds the lift the way the outgoing queue or a 429 does.
 type waitingPort struct {
 	telegram.Port
-	started chan struct{}
+	started, resume chan struct{}
 }
 
-func (p waitingPort) UnrestrictMember(ctx context.Context, _, _ int64) error {
+func newWaitingPort(p telegram.Port) waitingPort {
+	return waitingPort{Port: p, started: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (p waitingPort) UnrestrictMember(ctx context.Context, chat, user int64) error {
 	close(p.started)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(5 * time.Second):
-		return nil
+	<-p.resume
+	if err := telegram.CheckGuard(ctx); err != nil {
+		return err
 	}
+	return p.Port.UnrestrictMember(ctx, chat, user)
 }
 
 // movingStore moves the row on between an admin change's read and its write.
@@ -360,52 +363,70 @@ func TestCaptchaAdminChangeSurvivesConcurrentMove(t *testing.T) {
 	}
 }
 
-// Two lifts of one mute could end at different times, and the later one would
-// undo what an admin did in between.
-func TestCaptchaLiftsOnce(t *testing.T) {
-	e := newCap(t)
-	e.seedDue("button", store.CaptchaPassing, "", 0)
-	port := waitingPort{Port: e.port, started: make(chan struct{})}
-	e.c.Port = port
-	ctx, cancel := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() { first <- e.c.liftMute(ctx, e.row(7), store.CaptchaPassing) }()
-	<-port.started
-	e.sweep()
-	if row := e.row(7); row.State != store.CaptchaPassing || row.Tries != 0 {
-		t.Fatalf("second lift touched the row: %+v", row)
+// What happens to the member while a lift waits to be sent decides whether it
+// is sent at all.
+func TestCaptchaWaitingLiftIsRechecked(t *testing.T) {
+	adminChange := func(t *testing.T, e *capEnv) {
+		out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+		if err != nil || out != CaptchaCancelledByAdmin {
+			t.Fatal(out, err)
+		}
 	}
-	cancel()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-}
-
-// An admin's change also stops a lift that is already waiting to be sent.
-func TestCaptchaAdminChangeStopsWaitingLift(t *testing.T) {
-	for _, tt := range []struct{ name, state, action string }{
-		{"release", store.CaptchaFailing, "unrestrict"},
-		{"passed", store.CaptchaPassing, ""},
+	ban := func(_ *testing.T, e *capEnv) { e.sanction(7, domain.ActionBan) }
+	for _, tt := range []struct {
+		name, state, action string
+		meanwhile           func(*testing.T, *capEnv)
+		lifted              bool
+		want                string // after the next sweep
+	}{
+		{"release", store.CaptchaFailing, "unrestrict", nil, true, store.CaptchaCancelled},
+		{"release, admin change", store.CaptchaFailing, "unrestrict", adminChange, false, store.CaptchaCancelled},
+		{"release, ban", store.CaptchaFailing, "unrestrict", ban, false, store.CaptchaCancelled},
+		{"passed", store.CaptchaPassing, "", nil, true, store.CaptchaPassed},
+		{"passed, admin change", store.CaptchaPassing, "", adminChange, false, store.CaptchaCancelled},
+		{"passed, ban", store.CaptchaPassing, "", ban, false, store.CaptchaCancelled},
+		{"passed, another call was first", store.CaptchaPassing, "", func(t *testing.T, e *capEnv) {
+			if _, ok, err := e.db.TransitionCaptcha(capChat, 7, 1, []string{store.CaptchaPassing}, store.CaptchaPassed); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+		}, false, store.CaptchaPassed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newCap(t)
 			e.seedDue("button", tt.state, tt.action, 0)
-			port := waitingPort{Port: e.port, started: make(chan struct{})}
+			port := newWaitingPort(e.port)
 			e.c.Port = port
 			swept := make(chan error, 1)
 			go func() { _, err := e.c.Sweep(context.Background()); swept <- err }()
 			<-port.started
-			out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
-			if err != nil || out != CaptchaCancelledByAdmin {
-				t.Fatal(out, err)
+			if tt.meanwhile != nil {
+				tt.meanwhile(t, e)
 			}
+			close(port.resume)
 			if err := <-swept; err != nil {
 				t.Fatal(err)
 			}
-			if row := e.row(7); row.State != store.CaptchaCancelled || row.Tries != 0 || e.saw(string(CaptchaReleased)) || e.saw(string(CaptchaPassed)) || e.saw(string(CaptchaError)) {
-				t.Fatal(row, e.countList())
+			e.c.Port = e.port
+			e.due()
+			if row := e.row(7); called(e.calls(), "UnrestrictMember") != tt.lifted || row.State != tt.want || row.Tries != 0 {
+				t.Fatalf("calls %v, row %+v", e.calls(), row)
 			}
 		})
+	}
+}
+
+func TestCaptchaPressSanctionedWhileWaiting(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	port := newWaitingPort(e.port)
+	e.c.Port = port
+	pressed := make(chan CaptchaOutcome, 1)
+	go func() { pressed <- e.press(7, 1, 7) }()
+	<-port.started
+	e.sanction(7, domain.ActionBan)
+	close(port.resume)
+	if out := <-pressed; out != CaptchaCancelledSanction || e.row(7).State != store.CaptchaCancelled || called(e.calls(), "UnrestrictMember") {
+		t.Fatal(out, e.row(7).State, e.calls())
 	}
 }
 
