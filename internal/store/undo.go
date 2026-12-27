@@ -129,6 +129,54 @@ func (db *DB) RecordDecision(incidentID int64, decision string) (claimed bool, e
 	return claimed, existing, err
 }
 
+// LaterSanction describes the restriction the bot put on this incident's
+// author after its own one, or "" when there is none. Telegram keeps a single
+// restriction per member, so lifting the older sanction would lift the later
+// one with it. Only a sanction that still stands and that its own card can lift
+// counts; a captcha mute is lifted by the captcha.
+//
+// The sanction time is the incident's creation, or the Enforce press when that
+// press left a token snapshot.
+func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
+	const at = "(SELECT COALESCE((SELECT created_at FROM enforced_tokens WHERE incident_id=x.id), x.created_at) FROM incidents x WHERE x.id="
+	var id int64
+	err := db.Read().QueryRow(`
+SELECT i.id FROM incidents i JOIN audit a ON a.incident_id=i.id
+WHERE i.chat_id=?1 AND i.sender_chat_id=?2 AND (?2!=0 OR i.user_id=?3)
+  AND (`+at+`i.id), i.id) > (`+at+`?4), ?4)
+  AND i.decision NOT IN ('fp','lift')
+  AND a.action IN (?5,?6,?7)
+  AND (i.state=?8 OR (i.dry_run=0 AND i.state IN (?9,?10,?11)))
+ORDER BY i.id DESC LIMIT 1`,
+		inc.ChatID, inc.SenderChatID, inc.UserID, inc.ID,
+		string(domain.ActionBan), string(domain.ActionMute), string(domain.ActionDeleteMute),
+		string(domain.StateSanctionUnknown),
+		string(domain.StateActed), string(domain.StateCleaned), string(domain.StateDone)).Scan(&id)
+	if err == nil {
+		return "card #" + strconv.FormatInt(id, 10), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) || inc.SenderChatID != 0 {
+		return "", ignoreNoRows(err)
+	}
+	var one int
+	err = db.Read().QueryRow(`
+SELECT 1 FROM captcha_challenges
+WHERE chat_id=? AND user_id=? AND state IN (?,?) AND mode!='join_request'
+  AND created_at > `+at+`?)`,
+		inc.ChatID, inc.UserID, CaptchaNew, CaptchaChallenged, inc.ID).Scan(&one)
+	if err != nil {
+		return "", ignoreNoRows(err)
+	}
+	return "a running captcha", nil
+}
+
+func ignoreNoRows(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 // parseMessageIDs reads the stored comma-separated id list, falling back to
 // the single keyed id. The fallback is what every row written before the
 // column existed looks like, and what an ordinary one-message incident

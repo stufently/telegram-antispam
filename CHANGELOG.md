@@ -8,6 +8,8 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-27
+
 ### Fixed
 
 - Bans received from the hourly LOLS delta no longer disappear at the next full
@@ -25,6 +27,10 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 - Captcha: when the answer to the joiner's mute is lost, the mute is lifted.
   It has no end date and the joiner had no button to press. A change an admin
   makes to the member now also cancels a lift that is still being retried.
+- `False positive` and `Lift` on an old card no longer lift a sanction the bot
+  applied to the same author later for another message, nor a captcha mute. The
+  reply names the card that still holds; lifting that one frees the author.
+  A restriction an admin set by hand in Telegram is still not recognized.
 - The unknown-subcommand error lists `gibberish-report` too.
 
 ### Changed
