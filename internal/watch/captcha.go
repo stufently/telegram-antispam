@@ -347,13 +347,20 @@ func (c *Captcha) OnMemberChange(ctx context.Context, ch telegram.MemberChange) 
 	if err != nil {
 		return CaptchaError, err
 	}
-	if !found || (row.State != store.CaptchaNew && row.State != store.CaptchaChallenged) {
+	// A pending release is cancelled too: its retry would undo a restriction the
+	// admin has just set by hand.
+	releasing := row.State == store.CaptchaFailing && row.FailAction == "unrestrict"
+	if !found || (row.State != store.CaptchaNew && row.State != store.CaptchaChallenged && !releasing) {
 		return CaptchaSkip, nil
 	}
 	if ch.ActorID == c.SelfID || ch.ActorID == ch.UserID {
 		return CaptchaSkip, nil
 	}
-	updated, ok, err := c.Store.TransitionCaptcha(ch.ChatID, ch.UserID, row.Attempt, []string{store.CaptchaNew, store.CaptchaChallenged}, store.CaptchaCancelled)
+	from := []string{store.CaptchaNew, store.CaptchaChallenged}
+	if releasing {
+		from = []string{store.CaptchaFailing}
+	}
+	updated, ok, err := c.Store.TransitionCaptcha(ch.ChatID, ch.UserID, row.Attempt, from, store.CaptchaCancelled)
 	if err != nil {
 		return CaptchaError, err
 	}

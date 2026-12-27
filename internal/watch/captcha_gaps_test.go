@@ -257,11 +257,38 @@ func TestCaptchaRestrictErrorCancels(t *testing.T) {
 // A lost answer may hide a mute with no end date, so it has to be lifted: the
 // joiner never got a button to do it.
 func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
-	e := newCap(t)
-	e.port.RestrictErr = errors.New("connection lost")
-	e.join(7, "Ada")
-	if !called(e.calls(), "UnrestrictMember") || e.row(7).State != store.CaptchaCancelled {
-		t.Fatal(e.row(7).State, e.calls())
+	for _, tt := range []struct {
+		name      string
+		releaseOK bool // the first attempt to lift the mute succeeds
+		admin     bool // an admin restricts the joiner before the retry
+		lifted    bool
+	}{
+		{"at once", true, false, true},
+		{"from the sweep", false, false, true},
+		{"not over an admin's restriction", false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newCap(t)
+			e.port.RestrictErr = errors.New("connection lost")
+			gate := &unrestrictGate{Port: e.port}
+			if !tt.releaseOK {
+				gate.err = errors.New("connection lost")
+			}
+			e.c.Port = gate
+			e.join(7, "Ada")
+			if tt.admin {
+				out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+				if err != nil || out != CaptchaCancelledByAdmin {
+					t.Fatal(out, err)
+				}
+			}
+			gate.err = nil
+			e.clock = e.clock.Add(time.Hour)
+			e.due()
+			if got := called(e.calls(), "UnrestrictMember"); got != tt.lifted || e.row(7).State != store.CaptchaCancelled {
+				t.Fatalf("lifted=%v want %v, state=%s", got, tt.lifted, e.row(7).State)
+			}
+		})
 	}
 }
 
