@@ -326,14 +326,16 @@ func TestRefreshFullKeepsDeltasTheListDoesNotCover(t *testing.T) {
 	}
 
 	refresh("bootstrap", 1, []int64{1, 2}, nil)
-	if err := b.RefreshDelta(ctx); err != nil {
-		t.Fatal(err)
+	for _, delta = range []string{"10\n", "11\n"} {
+		if err := b.RefreshDelta(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
-	refresh("same list", 1, []int64{1, 2, 10}, nil)
+	refresh("same list", 1, []int64{1, 2, 10, 11}, nil)
 	full, ver = "1\n3\n", version{etag: `"b"`, lastModified: hours(-1)}
-	refresh("new list published before the delta", 2, []int64{1, 3, 10}, []int64{2})
+	refresh("new list published before the delta", 2, []int64{1, 3, 10, 11}, []int64{2})
 	full, ver = "1\n4\n", version{etag: `"c"`, lastModified: hours(1)}
-	refresh("new list published after the delta", 3, []int64{1, 4}, []int64{3, 10})
+	refresh("new list published after the delta", 3, []int64{1, 4}, []int64{3, 10, 11})
 }
 
 // A failed or empty answer must not record its version: the next request would

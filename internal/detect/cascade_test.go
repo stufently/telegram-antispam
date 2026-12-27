@@ -716,7 +716,12 @@ func TestCascadeDecide_FloodWindowsArePerChannel(t *testing.T) {
 			for i, step := range []struct {
 				channel int64
 				reason  string
-			}{{-1001, ""}, {-1002, ""}, {-1003, ""}, {-1003, ""}, {-1003, name}} {
+			}{{-1001, ""}, {-1002, ""}, {-1003, ReasonAdminLookupUnavailable}, {-1003, ""}, {-1003, name}} {
+				// A message deferred while admins are unknown still counts.
+				c.Admins = nil
+				if step.reason == ReasonAdminLookupUnavailable {
+					c.Admins = fakeAdminSrc{err: errors.New("telegram unavailable")}
+				}
 				v, _ := c.Decide(domain.Message{
 					ChatID: -100,
 					Sender: domain.Sender{Kind: domain.SenderExternalChannel, UserID: 136817688, SenderChatID: step.channel},

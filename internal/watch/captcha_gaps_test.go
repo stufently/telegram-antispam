@@ -276,6 +276,9 @@ func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
 			}
 			e.c.Port = gate
 			e.join(7, "Ada")
+			if got := called(e.calls(), "UnrestrictMember"); got != tt.releaseOK {
+				t.Fatalf("lifted before the sweep=%v, want %v", got, tt.releaseOK)
+			}
 			if tt.admin {
 				out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
 				if err != nil || out != CaptchaCancelledByAdmin {
@@ -289,6 +292,27 @@ func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
 				t.Fatalf("lifted=%v want %v, state=%s", got, tt.lifted, e.row(7).State)
 			}
 		})
+	}
+}
+
+type banFails struct{ telegram.Port }
+
+func (banFails) BanMember(context.Context, int64, int64) error { return errors.New("connection lost") }
+
+// Only a pending release gives way to an admin's change. A kick that is still
+// being retried must go on, or whoever failed the captcha stays in the chat.
+func TestCaptchaAdminChangeKeepsPendingKick(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	e.c.Port = banFails{e.port}
+	e.clock = e.clock.Add(time.Hour)
+	e.due()
+	if row := e.row(7); row.State != store.CaptchaFailing || row.FailAction != "kick" {
+		t.Fatalf("setup: row=%+v", row)
+	}
+	out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+	if err != nil || out != CaptchaSkip || e.row(7).State != store.CaptchaFailing {
+		t.Fatal(out, err, e.row(7).State)
 	}
 }
 
