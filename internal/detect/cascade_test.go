@@ -701,27 +701,31 @@ func TestCascadeDecide_GoogleMapsExceptionIsNotWholesale(t *testing.T) {
 
 // Every channel posting in a group arrives with the same service UserID.
 func TestCascadeDecide_FloodWindowsArePerChannel(t *testing.T) {
-	c := Cascade{
-		Trust:         &fakeTrustSource{counts: map[[2]int64]int{}},
-		Hist:          NewMemHistory(),
-		Behavior:      BehaviorCfg{ShortLen: 10, ShortFloodThreshold: 3, ShortWindow: time.Minute, DupThreshold: 3, DupWindow: time.Minute},
-		DefaultAction: domain.ActionBan,
-	}
-	post := func(channel int64) bool {
-		_, hit := c.Decide(domain.Message{
-			ChatID: -100,
-			Sender: domain.Sender{Kind: domain.SenderExternalChannel, UserID: 136817688, SenderChatID: channel},
-			Text:   "+",
-		}, false)
-		return hit
-	}
-	for _, channel := range []int64{-1001, -1002, -1003} {
-		if post(channel) {
-			t.Fatalf("channel %d sanctioned for its first message", channel)
-		}
-	}
-	post(-1003)
-	if !post(-1003) {
-		t.Fatal("a flood from one channel must still be caught")
+	for name, text := range map[string]func(i int) string{
+		"short_flood":     func(i int) string { return strings.Repeat("+", i+1) },
+		"duplicate_flood": func(int) string { return "the same long enough message" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Cascade{
+				Trust:          &fakeTrustSource{counts: map[[2]int64]int{}},
+				TrustThreshold: 1,
+				Hist:           NewMemHistory(),
+				Behavior:       BehaviorCfg{ShortLen: 10, ShortFloodThreshold: 3, ShortWindow: time.Minute, DupThreshold: 3, DupWindow: time.Minute},
+				DefaultAction:  domain.ActionBan,
+			}
+			for i, step := range []struct {
+				channel int64
+				reason  string
+			}{{-1001, ""}, {-1002, ""}, {-1003, ""}, {-1003, ""}, {-1003, name}} {
+				v, _ := c.Decide(domain.Message{
+					ChatID: -100,
+					Sender: domain.Sender{Kind: domain.SenderExternalChannel, UserID: 136817688, SenderChatID: step.channel},
+					Text:   text(i),
+				}, false)
+				if v.Reason != step.reason {
+					t.Fatalf("message %d from channel %d: reason %q, want %q", i, step.channel, v.Reason, step.reason)
+				}
+			}
+		})
 	}
 }
