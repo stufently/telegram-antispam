@@ -81,7 +81,7 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
   to scope an unban to the incident that caused it, so a late press could lift a
   newer, unrelated sanction on the same user. The undo therefore asks
   `store.LaterSanction` first and leaves the member restricted while a later
-  incident (or a running captcha) still holds: the decision, sample and training
+  incident still holds: the decision, sample and training
   stand, and the toast names the later card. A later card confirmed as spam blocks for
   good, since a moderator decided so. The time of a sanction applied after the
   incident was created is the `enforced_tokens` row (`stampSanction`), which

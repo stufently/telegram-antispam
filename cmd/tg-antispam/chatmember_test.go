@@ -251,7 +251,6 @@ func (s orderCaptchaStore) SetCaptchaPrompt(int64, int64, int64, int64, int, int
 }
 func (s orderCaptchaStore) DueCaptchas(int64, int) ([]store.CaptchaRow, error) { return nil, nil }
 func (s orderCaptchaStore) SanctionSince(int64, int64, int64) (bool, error)    { return false, nil }
-func (s orderCaptchaStore) EnforceRunning(int64, int64) (bool, error)          { return false, nil }
 
 func TestChatMemberRunsCaptchaBeforeWelcome(t *testing.T) {
 	on, max := true, 20

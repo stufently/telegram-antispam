@@ -308,10 +308,8 @@ check and retries as other fail-open releases. A prompt send tracked in this
 process is still in flight and is skipped by the sweep. `cap:` callbacks skip the
 admin sequencer. Dry-run, a restricted joiner, a blocklisted id, a chat turned
 off mid-challenge, and a prompt that cannot be stored fail open — unless that
-mute must stay because of such a sanction. A mute call that got no answer
-from Telegram may have landed, so it is released like an orphan. An admin change
-cancels the challenge or a release still being retried, and the bot leaves that
-mute alone. A mute that lands after the
+mute must stay because of such a sanction. An admin change cancels the
+challenge and the bot leaves that mute alone. A mute that lands after the
 cancel is counted (`restrict_after_cancel`) and left in place. An explicit
 `timeout: 0s` or an empty captcha text or button label is rejected; omitting
 those keys uses the default.

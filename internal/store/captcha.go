@@ -249,7 +249,7 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 	// enforce of a dry-run incident may have muted the user while the row
 	// still reads dry_run=1 with a placeholder action.
 	err := db.Read().QueryRow(`SELECT 1 FROM incidents i
-		WHERE i.chat_id=? AND i.user_id=? AND `+sanctionOrder("i.id")+`>=?*2
+		WHERE i.chat_id=? AND i.user_id=? AND i.created_at>=?
 		  AND (i.decision=? OR i.state=? OR (
 		    i.dry_run=0 AND i.state IN (?,?,?,?,?)
 		    AND EXISTS (
@@ -269,16 +269,6 @@ func (db *DB) SanctionSince(chatID, userID, since int64) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-// EnforceRunning reports whether a moderator's sanction of the member is being
-// applied right now. SanctionSince sees it on an older card only once it landed,
-// and until then nobody knows whether the member ends up muted.
-func (db *DB) EnforceRunning(chatID, userID int64) (bool, error) {
-	var running bool
-	err := db.Read().QueryRow("SELECT EXISTS (SELECT 1 FROM incidents WHERE chat_id=? AND user_id=? AND decision=?)",
-		chatID, userID, ManualOverrideClaim).Scan(&running)
-	return running, err
 }
 
 func nowUnix() int64 {
