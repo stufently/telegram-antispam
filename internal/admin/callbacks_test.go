@@ -770,3 +770,44 @@ func TestUndoNamesTheLastSanction(t *testing.T) {
 		t.Fatalf("toast %q, want it to name %s", port.answer, want)
 	}
 }
+
+// An Enforce that got no answer may not have landed, so it does not make the
+// old card the later one: its Lift must not lift a ban given in between.
+func TestUnansweredEnforceKeepsCardOrder(t *testing.T) {
+	for _, tries := range []int{1, 2} { // around the ban; with one, after it
+		t.Run(fmt.Sprintf("tries=%d", tries), func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			at := func(query string, args ...any) {
+				t.Helper()
+				if err := db.Write(func(tx *sql.Tx) error { _, err := tx.Exec(query, args...); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, _, err := db.InsertPending(-100123, 55, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at("UPDATE incidents SET created_at=created_at-7200")
+			if tries == 2 {
+				if err := db.MarkSanctionUnknown(old, domain.ActionDeleteMute); err != nil {
+					t.Fatal(err)
+				}
+				at("UPDATE enforced_tokens SET created_at=created_at-5400")
+			}
+			ban := actedIncident(t, db, -100123, 56, 7, domain.ActionBan, nil)
+			at("UPDATE incidents SET created_at=created_at-3600 WHERE id=?", ban)
+			if err := db.MarkSanctionUnknown(old, domain.ActionDeleteMute); err != nil {
+				t.Fatal(err)
+			}
+			f := fake.New()
+			h := NewHandler(f, db, map[int64]bool{7: true})
+			if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(ActLiftNoLearn, strconv.FormatInt(old, 10)), PresserID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(f.Calls(), "UnbanMember") || slices.Contains(f.Calls(), "UnrestrictMember") {
+				t.Fatalf("lifted the later ban: %v", f.Calls())
+			}
+		})
+	}
+}

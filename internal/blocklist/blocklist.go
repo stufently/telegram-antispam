@@ -34,6 +34,9 @@ type Blocklist struct {
 	// of the last-good full list and the deltas accumulated on top of it.
 	refreshMu sync.Mutex
 	full      version // of the full list in the snapshot; guarded by refreshMu
+	// fullAt is when that list was first published, zero if unknown; guarded
+	// by refreshMu.
+	fullAt time.Time
 	// deltas holds the ids delta refreshes reported since that list was
 	// published, each with the time it was last reported; guarded by refreshMu.
 	deltas map[int64]time.Time

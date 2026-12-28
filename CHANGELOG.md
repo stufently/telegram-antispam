@@ -16,6 +16,10 @@ Entries start life under **Unreleased** and are moved under a version heading wh
   waiting in the outgoing queue, also after the button was pressed. So does a
   sanction the bot applies meanwhile, which a retried kick no longer lifts either.
 - `False positive` and `Lift` on an old card no longer lift a later captcha mute.
+- `False positive` and `Lift` on an old card no longer lift a sanction the bot
+  applied to the same author later for another message. The reply names the card that still holds; lifting that one frees the
+  author, unless it was confirmed as spam: then lift the restriction by hand.
+  A restriction an admin set by hand in Telegram is still not recognized.
 
 ## [0.29.3] - 2026-12-28
 
@@ -33,10 +37,6 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 - Short-message and duplicate flood count each channel separately. Telegram
   gives all channels posting in a group one service user id, so messages of
   unrelated channels added up and the last one could be banned.
-- `False positive` and `Lift` on an old card no longer lift a sanction the bot
-  applied to the same author later for another message. The reply names the card that still holds; lifting that one frees the
-  author, unless it was confirmed as spam: then lift the restriction by hand.
-  A restriction an admin set by hand in Telegram is still not recognized.
 - The unknown-subcommand error lists `gibberish-report` too.
 
 ### Changed
