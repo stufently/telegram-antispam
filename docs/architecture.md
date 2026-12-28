@@ -514,8 +514,7 @@ what `main` wires today:
   claimed as `rev` (`store.ReviewRefreshClaim`), not `enf`, so the captcha does
   not read the replacement as a sanction in flight. Each incident admits one decision, so a press on an old card
   answers "already decided" rather than issuing a fresh unban that might lift a
-  later, unrelated sanction. The first press on an old card leaves a later
-  sanction in place too (`store.LaterSanction`) and says so. The one thing no button can do is restore deleted
+  later, unrelated sanction. The one thing no button can do is restore deleted
   messages — Telegram offers no such call — and the toast says so.
 - The store exposes chat disable and dry-run lifecycle primitives, but there is
   no operator command or HTTP admin surface wired to change them.

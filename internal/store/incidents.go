@@ -89,9 +89,6 @@ func (db *DB) MarkSanctionUnknown(id int64, attempted domain.Action) error {
 		if _, err := tx.Exec("UPDATE incidents SET state=? WHERE id=?", string(domain.StateSanctionUnknown), id); err != nil {
 			return err
 		}
-		if err := stampUnknownSanction(tx, id); err != nil {
-			return err
-		}
 		_, err := tx.Exec("UPDATE audit SET action=? WHERE incident_id=?", string(attempted), id)
 		return err
 	})
@@ -267,9 +264,6 @@ UPDATE incidents SET dry_run=0,
 WHERE id=?`,
 				string(domain.StateActed), string(domain.StateCleaned), string(domain.StateDone), string(domain.StateActed), id,
 			); err != nil {
-				return err
-			}
-			if err := stampSanction(tx, id); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(
