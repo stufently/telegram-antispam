@@ -698,3 +698,39 @@ func TestCascadeDecide_GoogleMapsExceptionIsNotWholesale(t *testing.T) {
 		t.Fatalf("Maps exception must still reach Bayes/LLM borderline, got %+v", v.Signals)
 	}
 }
+
+// Every channel posting in a group arrives with the same service UserID.
+func TestCascadeDecide_FloodWindowsArePerChannel(t *testing.T) {
+	for name, text := range map[string]func(i int) string{
+		"short_flood":     func(i int) string { return strings.Repeat("+", i+1) },
+		"duplicate_flood": func(int) string { return "the same long enough message" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Cascade{
+				Trust:          &fakeTrustSource{counts: map[[2]int64]int{}},
+				TrustThreshold: 1,
+				Hist:           NewMemHistory(),
+				Behavior:       BehaviorCfg{ShortLen: 10, ShortFloodThreshold: 3, ShortWindow: time.Minute, DupThreshold: 3, DupWindow: time.Minute},
+				DefaultAction:  domain.ActionBan,
+			}
+			for i, step := range []struct {
+				channel int64
+				reason  string
+			}{{-1001, ""}, {-1002, ""}, {-1003, ReasonAdminLookupUnavailable}, {-1003, ""}, {-1003, name}} {
+				// A message deferred while admins are unknown still counts.
+				c.Admins = nil
+				if step.reason == ReasonAdminLookupUnavailable {
+					c.Admins = fakeAdminSrc{err: errors.New("telegram unavailable")}
+				}
+				v, _ := c.Decide(domain.Message{
+					ChatID: -100,
+					Sender: domain.Sender{Kind: domain.SenderExternalChannel, UserID: 136817688, SenderChatID: step.channel},
+					Text:   text(i),
+				}, false)
+				if v.Reason != step.reason {
+					t.Fatalf("message %d from channel %d: reason %q, want %q", i, step.channel, v.Reason, step.reason)
+				}
+			}
+		})
+	}
+}

@@ -8,6 +8,29 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-28
+
+### Fixed
+
+- Bans received from the hourly LOLS delta no longer disappear at the next full
+  refresh. LOLS publishes the full list about once a day while the bot re-reads
+  it every `blocklist.full_refresh` (6h), so each re-read of the same list
+  dropped the bans added since. A delta now stays until a full list published
+  after it arrives. An unchanged list (HTTP 304) is no longer downloaded: about
+  125 MB instead of 500 MB a day.
+- A failed full LOLS refresh is retried after 15 minutes instead of a whole
+  `full_refresh`. A bot started during a LOLS outage used to run for 6 hours
+  with little more than the hourly deltas.
+- Short-message and duplicate flood count each channel separately. Telegram
+  gives all channels posting in a group one service user id, so messages of
+  unrelated channels added up and the last one could be banned.
+- The unknown-subcommand error lists `gibberish-report` too.
+
+### Changed
+
+- A Telegram rate limit (429) is logged with its wait, which holds back every
+  outbound call.
+
 ## [0.29.2] - 2026-12-24
 
 ### Fixed

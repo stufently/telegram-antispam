@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -294,8 +296,8 @@ func main() {
 	// `kubectl exec ... -- /tg-antispam decide` against a binary that had no
 	// such subcommand yet.
 	if bad := unknownSubcommand(os.Args); bad != "" {
-		log.Fatalf("unknown subcommand %q (known: import, backup, decide, jev-report); "+
-			"the bot itself takes no arguments", bad)
+		log.Fatalf("unknown subcommand %q (known: %s); "+
+			"the bot itself takes no arguments", bad, strings.Join(slices.Sorted(maps.Keys(knownSubcommands)), ", "))
 	}
 
 	log.Printf("tg-antispam %s starting", version.String())

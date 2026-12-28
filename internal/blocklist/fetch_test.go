@@ -2,6 +2,7 @@ package blocklist
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,7 +27,7 @@ func TestFetchIDs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL, 0)
+	got, _, err := FetchIDs(context.Background(), srv.Client(), srv.URL, version{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,18 +37,22 @@ func TestFetchIDs(t *testing.T) {
 	}
 }
 
+// A 304 nobody asked for is a failure too: taken for "unchanged" it would
+// leave the bot without a list and without a retry.
 func TestFetchIDsStatusError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+	for _, status := range []int{http.StatusInternalServerError, http.StatusNotModified} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		}))
+		defer srv.Close()
 
-	got, err := FetchIDs(context.Background(), srv.Client(), srv.URL, 0)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if len(got) != 0 {
-		t.Fatalf("expected empty/nil ids, got %v", got)
+		got, _, err := FetchIDs(context.Background(), srv.Client(), srv.URL, version{}, 0)
+		if err == nil || errors.Is(err, errNotModified) {
+			t.Fatalf("status %d: expected a failure, got %v", status, err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("status %d: expected empty/nil ids, got %v", status, got)
+		}
 	}
 }
 
@@ -60,7 +65,7 @@ func TestFetchIDsContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := FetchIDs(ctx, srv.Client(), srv.URL, 0)
+	_, _, err := FetchIDs(ctx, srv.Client(), srv.URL, version{}, 0)
 	if err == nil {
 		t.Fatal("expected error for canceled context, got nil")
 	}

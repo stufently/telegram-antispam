@@ -134,7 +134,7 @@ func (c Cascade) Decide(m domain.Message, edited bool) (domain.Verdict, bool) {
 			// only — evaluating a threshold is precisely what the deferral
 			// forbids, and CheckBehavior's first-hit-wins ordering would in
 			// any case skip windows on the way out.
-			ObserveBehavior(c.Hist, m.ChatID, m.Sender.UserID, n, c.Behavior)
+			ObserveBehavior(c.Hist, m.ChatID, behaviorSender(m.Sender), n, c.Behavior)
 			return domain.Verdict{
 				Action:  domain.ActionNone,
 				Signals: []domain.Signal{{Name: ReasonAdminLookupUnavailable, Detail: err.Error()}},
@@ -170,7 +170,7 @@ func (c Cascade) Decide(m domain.Message, edited bool) (domain.Verdict, bool) {
 		}
 	}
 
-	if sig, hit := CheckBehavior(c.Hist, m.ChatID, m.Sender.UserID, n, edited, trusted, c.Behavior); hit {
+	if sig, hit := CheckBehavior(c.Hist, m.ChatID, behaviorSender(m.Sender), n, edited, trusted, c.Behavior); hit {
 		return c.actionable(sig), true
 	}
 
@@ -286,6 +286,17 @@ func (c Cascade) reviewSignal(n NormalizedMessage) (domain.Signal, bool) {
 		return domain.Signal{Name: "bot_keyboard"}, true
 	}
 	return domain.Signal{}, false
+}
+
+// behaviorSender is the id the flood windows count by. Telegram puts one shared
+// service user behind every channel that posts in a group, so counting channels
+// by UserID would add up messages of unrelated channels and ban the last one.
+// Channel ids are negative and never collide with user ids.
+func behaviorSender(s domain.Sender) int64 {
+	if s.Kind == domain.SenderExternalChannel && s.SenderChatID != 0 {
+		return s.SenderChatID
+	}
+	return s.UserID
 }
 
 // bayesScopeFor resolves the corpus scope for one chat, defaulting to the

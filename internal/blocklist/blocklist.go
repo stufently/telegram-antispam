@@ -17,10 +17,11 @@ type Config struct {
 	HTTPTimeout   time.Duration
 }
 
-// fetchFn fetches the id list at url. It is injected on Blocklist so tests
-// can script fetch behavior without making real HTTP calls. The caller owns the
-// returned slice and may sort it in place, so each call must return a new one.
-type fetchFn func(ctx context.Context, url string) ([]int64, error)
+// fetchFn fetches the id list at url unless it is still the version have (see
+// FetchIDs). It is injected on Blocklist so tests can script fetch behavior
+// without making real HTTP calls. The caller owns the returned slice and may
+// sort it in place, so each call must return a new one.
+type fetchFn func(ctx context.Context, url string, have version) ([]int64, version, error)
 
 // Blocklist holds the current LOLS snapshot behind an atomic pointer so
 // a background syncer can swap it race-free while readers (e.g. the
@@ -32,6 +33,13 @@ type Blocklist struct {
 	// snapshot and publishes one built from it. The snapshot is the only copy
 	// of the last-good full list and the deltas accumulated on top of it.
 	refreshMu sync.Mutex
+	full      version // of the full list in the snapshot; guarded by refreshMu
+	// fullAt is when that list was first published, zero if unknown; guarded
+	// by refreshMu.
+	fullAt time.Time
+	// deltas holds the ids delta refreshes reported since that list was
+	// published, each with the time it was last reported; guarded by refreshMu.
+	deltas map[int64]time.Time
 
 	cfg    Config
 	fetch  fetchFn
@@ -54,14 +62,14 @@ func NewWithConfig(cfg Config) *Blocklist {
 	b := &Blocklist{cfg: cfg}
 	b.snap.Store(BuildSet())
 	b.client = &http.Client{Timeout: cfg.HTTPTimeout}
-	b.fetch = func(ctx context.Context, url string) ([]int64, error) {
+	b.fetch = func(ctx context.Context, url string, have version) ([]int64, version, error) {
 		sizeHint := 0
 		if url == cfg.LolsFullURL {
 			// The next full list is about as long as the current one; the
 			// margin keeps ordinary growth from outrunning the hint.
 			sizeHint = b.Len() + b.Len()/64
 		}
-		return FetchIDs(ctx, b.client, url, sizeHint)
+		return FetchIDs(ctx, b.client, url, have, sizeHint)
 	}
 	return b
 }
