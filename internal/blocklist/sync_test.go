@@ -414,3 +414,47 @@ func TestDeltaIDsKeepTheirLastReport(t *testing.T) {
 		}
 	})
 }
+
+// The CDN may serve an hour-old delta for hours. What counts is when LOLS
+// published it: a list published after that already knows its ids, and has
+// dropped those it cleared since.
+func TestDeltaAgeIsItsPublication(t *testing.T) {
+	hour := func(h int) string {
+		return time.Date(2026, 12, 28, h, 0, 0, 0, time.UTC).Format(http.TimeFormat)
+	}
+	for _, tt := range []struct {
+		name        string
+		delta       string // Last-Modified of the delta
+		beforeFull  bool   // the delta is fetched before the new full list
+		wantsListed bool
+	}{
+		{"stale, fetched before the list", hour(9), true, false},
+		{"stale, fetched after the list", hour(9), false, false},
+		{"newer, fetched before the list", hour(11), true, true},
+		{"newer, fetched after the list", hour(11), false, true},
+		{"no header, fetched after the list", "", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := New()
+			b.cfg = Config{LolsFullURL: "lols", LolsDeltaURL: "delta"}
+			b.fetch = func(_ context.Context, url string, _ version) ([]int64, version, error) {
+				if url == "lols" {
+					return []int64{1}, version{lastModified: hour(10)}, nil
+				}
+				return []int64{10}, version{lastModified: tt.delta}, nil
+			}
+			steps := []func(context.Context) error{b.RefreshFull, b.RefreshDelta}
+			if tt.beforeFull {
+				slices.Reverse(steps)
+			}
+			for _, step := range steps {
+				if err := step(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := b.Listed(10); got != tt.wantsListed {
+				t.Fatalf("Listed=%v, want %v", got, tt.wantsListed)
+			}
+		})
+	}
+}

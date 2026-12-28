@@ -139,10 +139,16 @@ func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 		id       int64
 		decision string
 	)
+	own := sanctionOrder("?4")
+	if inc.State == domain.StateSanctionUnknown {
+		// The try that got no answer may not have landed, and then lifting it
+		// would lift what came after the incident instead.
+		own = "(SELECT created_at*2 FROM incidents WHERE id=?4)"
+	}
 	err := db.Read().QueryRow(`
 SELECT i.id, i.decision FROM incidents i JOIN audit a ON a.incident_id=i.id
 WHERE i.chat_id=?1 AND i.sender_chat_id=?2 AND (?2!=0 OR i.user_id=?3)
-  AND (`+sanctionOrder("i.id")+`, i.id) > (`+sanctionOrder("?4")+`, ?4)
+  AND (`+sanctionOrder("i.id")+`, i.id) > (`+own+`, ?4)
   AND i.decision NOT IN ('fp','lift')
   AND a.action IN (?5,?6,?7)
   AND (i.state=?8 OR (i.dry_run=0 AND i.state IN (?9,?10,?11)))
@@ -175,6 +181,13 @@ func sanctionOrder(id string) string {
 func stampSanction(tx *sql.Tx, id int64) error {
 	_, err := tx.Exec(`INSERT INTO enforced_tokens(incident_id, tokens) VALUES(?, '')
 ON CONFLICT(incident_id) DO UPDATE SET created_at=excluded.created_at`, id)
+	return err
+}
+
+// stampUnknownSanction is stampSanction for a try that got no answer. It never
+// moves a time already recorded: a repeat proves nothing new.
+func stampUnknownSanction(tx *sql.Tx, id int64) error {
+	_, err := tx.Exec("INSERT OR IGNORE INTO enforced_tokens(incident_id, tokens) VALUES(?, '')", id)
 	return err
 }
 

@@ -37,7 +37,7 @@ func (b *Blocklist) RefreshFull(ctx context.Context) error {
 		return fmt.Errorf("lols: empty list from %s (treated as failure)", b.cfg.LolsFullURL)
 	}
 
-	// A new full list supersedes the deltas fetched before it was published.
+	// A new full list supersedes the deltas published before it.
 	// Without a publication time that means all of them.
 	published, err := http.ParseTime(ver.lastModified)
 	maps.DeleteFunc(b.deltas, func(_ int64, at time.Time) bool {
@@ -55,16 +55,26 @@ func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	b.refreshMu.Lock()
 	defer b.refreshMu.Unlock()
 
-	ids, _, err := b.fetch(ctx, b.cfg.LolsDeltaURL, version{})
+	ids, ver, err := b.fetch(ctx, b.cfg.LolsDeltaURL, version{})
 	if err != nil {
 		return err
+	}
+	// The CDN serves a delta for hours, so its age is its publication, not the
+	// download. A delta no newer than the full list has nothing to add: that
+	// list has its ids, except those cleared since.
+	at, err := http.ParseTime(ver.lastModified)
+	if err != nil {
+		at = time.Now()
+	} else if full, err := http.ParseTime(b.full.lastModified); err == nil && !at.After(full) {
+		return nil
 	}
 	if b.deltas == nil {
 		b.deltas = map[int64]time.Time{}
 	}
-	now := time.Now()
 	for _, id := range ids {
-		b.deltas[id] = now
+		if at.After(b.deltas[id]) {
+			b.deltas[id] = at
+		}
 	}
 	b.Swap(b.current().withExtra(ids))
 	return nil
