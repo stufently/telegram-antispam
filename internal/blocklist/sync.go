@@ -38,12 +38,18 @@ func (b *Blocklist) RefreshFull(ctx context.Context) error {
 	}
 
 	// A new full list supersedes the deltas published before it.
-	// Without a publication time that means all of them.
-	published, err := http.ParseTime(ver.lastModified)
-	maps.DeleteFunc(b.deltas, func(_ int64, at time.Time) bool {
-		return err != nil || !at.After(published)
-	})
-	b.Swap(newOwnedSet(ids).withExtra(slices.Collect(maps.Keys(b.deltas))))
+	// Without a publication time that means all of them. The same list sent
+	// again, whatever its headers say, still lacks them.
+	set := newOwnedSet(ids)
+	same := ver.etag != "" && ver.etag == b.full.etag || slices.Equal(set.base, b.current().base)
+	if !same {
+		published, err := http.ParseTime(ver.lastModified)
+		maps.DeleteFunc(b.deltas, func(_ int64, at time.Time) bool {
+			return err != nil || !at.After(published)
+		})
+		b.fullAt = published
+	}
+	b.Swap(set.withExtra(slices.Collect(maps.Keys(b.deltas))))
 	b.full = ver
 	return nil
 }
@@ -65,7 +71,7 @@ func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	at, err := http.ParseTime(ver.lastModified)
 	if err != nil {
 		at = time.Now()
-	} else if full, err := http.ParseTime(b.full.lastModified); err == nil && !at.After(full) {
+	} else if !at.After(b.fullAt) {
 		return nil
 	}
 	if b.deltas == nil {

@@ -458,3 +458,46 @@ func TestDeltaAgeIsItsPublication(t *testing.T) {
 		})
 	}
 }
+
+// A server may send the list we hold again, without a date or with a new one.
+// It still lacks the ids reported since, so nothing may be dropped or refused.
+func TestSameFullListKeepsDeltas(t *testing.T) {
+	const old, later, latest = "Mon, 28 Dec 2026 09:00:00 GMT", "Mon, 28 Dec 2026 10:00:00 GMT", "Mon, 28 Dec 2026 12:00:00 GMT"
+	for _, tt := range []struct {
+		name  string
+		again version
+	}{
+		{"same ETag, no date", version{etag: "a"}},
+		{"no validators", version{}},
+		{"new validators", version{etag: "b", lastModified: latest}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := New()
+			b.cfg = Config{LolsFullURL: "lols", LolsDeltaURL: "delta"}
+			ver, delta := version{etag: "a", lastModified: old}, []int64{10}
+			b.fetch = func(_ context.Context, url string, _ version) ([]int64, version, error) {
+				if url == "lols" {
+					return []int64{2, 1}, ver, nil
+				}
+				return delta, version{lastModified: later}, nil
+			}
+			run := func(refresh func(context.Context) error) {
+				t.Helper()
+				if err := refresh(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(b.RefreshFull)
+			run(b.RefreshDelta)
+			ver, delta = tt.again, []int64{11}
+			run(b.RefreshFull)
+			run(b.RefreshDelta)
+			run(b.RefreshFull)
+			for _, id := range []int64{1, 2, 10, 11} {
+				if !b.Listed(id) {
+					t.Errorf("lost id %d", id)
+				}
+			}
+		})
+	}
+}
