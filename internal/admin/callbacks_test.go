@@ -2,11 +2,15 @@ package admin
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stufently/telegram-antispam/internal/detect"
 	"github.com/stufently/telegram-antispam/internal/domain"
@@ -549,5 +553,233 @@ func TestRecordConfirmationSeparatesAFailedTrainFromTheDecision(t *testing.T) {
 	}
 	if _, ok, err := db.GetIncidentTokens(id); err != nil || !ok {
 		t.Fatalf("tokens must survive a failed train for the retry: ok=%t err=%v", ok, err)
+	}
+}
+
+// Telegram keeps one restriction per member, so undoing an old incident must
+// not lift what the bot applied later for another reason.
+func TestUndoKeepsLaterSanction(t *testing.T) {
+	const chat, user, channel = int64(-100123), int64(7), int64(-1009999)
+	type sanction struct {
+		chat, user, channel int64
+		dryRun              bool
+		state               domain.IncidentState
+		action              domain.Action
+		decision            string
+	}
+	base := func(edit func(*sanction)) sanction {
+		s := sanction{chat: chat, user: user, state: domain.StateDone, action: domain.ActionDeleteMute}
+		if edit != nil {
+			edit(&s)
+		}
+		return s
+	}
+	insert := func(t *testing.T, db *store.DB, msgID int, s sanction) int64 {
+		t.Helper()
+		id, _, err := db.InsertPending(s.chat, msgID, s.user, s.channel, s.dryRun, domain.Verdict{Action: s.action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetIncidentState(id, s.state); err != nil {
+			t.Fatal(err)
+		}
+		if s.decision != "" {
+			if _, _, err := db.RecordDecision(id, s.decision); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	setChannel := func(id int64) func(*sanction) {
+		return func(s *sanction) { s.channel, s.action = id, domain.ActionBan }
+	}
+	dryRun := func(s *sanction) { s.dryRun = true }
+	enforce := func(db *store.DB, id int64) error { return db.MarkIncidentEnforced(id, domain.ActionDeleteMute) }
+	for _, tt := range []struct {
+		name   string
+		old    func(*sanction)
+		other  func(*sanction)
+		before bool // the other sanction is the earlier one
+		// apply sanctions the other card, applyAfter seconds after the
+		// pressed one was.
+		apply      func(db *store.DB, id int64) error
+		applyAfter int
+		lifted     bool
+	}{
+		{name: "later mute"},
+		{name: "later mute confirmed as spam", other: func(s *sanction) { s.decision = string(ActConfirmSpam) }},
+		{name: "later ban", other: func(s *sanction) { s.action = domain.ActionBan }},
+		{name: "later sanction of unknown outcome", other: func(s *sanction) { s.state, s.dryRun = domain.StateSanctionUnknown, true }},
+		{name: "old sanction of unknown outcome", old: func(s *sanction) { s.state = domain.StateSanctionUnknown }},
+		{name: "later ban of the same channel", old: setChannel(channel), other: setChannel(channel)},
+		{name: "older card enforced later", before: true, other: dryRun, apply: enforce, applyAfter: 3600},
+		{name: "older card enforced in the same second", before: true, other: dryRun, apply: enforce},
+		{name: "older card enforced later and confirmed", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
+			_, _, err := db.RecordDecision(id, string(ActConfirmSpam))
+			return errors.Join(enforce(db, id), db.DeleteEnforcedTokens(id), err)
+		}},
+		{name: "older card enforced later without an answer", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
+			return db.MarkSanctionUnknown(id, domain.ActionDeleteMute)
+		}},
+		{name: "older card taken over by /spam later", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
+			return db.FinishManualOverride(id, domain.Verdict{Action: domain.ActionDeleteMute}, true)
+		}},
+		{name: "earlier mute", before: true, lifted: true},
+		{name: "later mute already lifted", other: func(s *sanction) { s.decision = string(ActLiftNoLearn) }, lifted: true},
+		{name: "later mute was a false positive", other: func(s *sanction) { s.decision = string(ActFalsePositive) }, lifted: true},
+		{name: "later dry-run", other: dryRun, lifted: true},
+		{name: "later refused", other: func(s *sanction) { s.state = domain.StateNotActed }, lifted: true},
+		{name: "later delete only", other: func(s *sanction) { s.action = domain.ActionDeleteOnly }, lifted: true},
+		{name: "other user", other: func(s *sanction) { s.user = 8 }, lifted: true},
+		{name: "other chat", other: func(s *sanction) { s.chat = -100124 }, lifted: true},
+		{name: "other channel behind the same service user", old: setChannel(channel), other: setChannel(channel - 1), lifted: true},
+	} {
+		for _, act := range []Action{ActFalsePositive, ActLiftNoLearn} {
+			t.Run(tt.name+"/"+string(act), func(t *testing.T) {
+				db := newMigrated(t)
+				defer db.Close()
+				now := time.Now().Unix()
+				if tt.before {
+					other := insert(t, db, 54, base(tt.other))
+					if tt.apply != nil {
+						if err := tt.apply(db, other); err != nil {
+							t.Fatal(err)
+						}
+						if err := db.Write(func(tx *sql.Tx) error {
+							_, err := tx.Exec("UPDATE enforced_tokens SET created_at=?", now+int64(tt.applyAfter))
+							return err
+						}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if tt.apply == nil {
+						if err := db.Write(func(tx *sql.Tx) error {
+							_, err := tx.Exec("UPDATE incidents SET created_at=created_at-3600 WHERE id=?", other)
+							return err
+						}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				id := insert(t, db, 55, base(tt.old))
+				if !tt.before {
+					insert(t, db, 56, base(tt.other))
+				}
+				if err := db.Write(func(tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE incidents SET created_at=? WHERE id=?", now, id)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				port := &trustToastPort{Fake: fake.New()}
+				h := NewHandler(port, db, map[int64]bool{7: true})
+				if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(act, strconv.FormatInt(id, 10)), PresserID: 7}); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(port.answer, "lifted (not learned)") && !tt.lifted {
+					t.Fatalf("toast %q claims a lift", port.answer)
+				}
+				lifted := slices.ContainsFunc(port.Calls(), func(c string) bool {
+					return c == "UnbanMember" || c == "UnrestrictMember" || c == "UnbanSenderChat"
+				})
+				if lifted != tt.lifted {
+					t.Fatalf("lifted=%v, want %v (calls %v)", lifted, tt.lifted, port.Calls())
+				}
+				want := "NOT lifted, a later sanction stands: card #"
+				if kept := strings.Contains(port.answer, want); kept == tt.lifted {
+					t.Fatalf("toast %q does not match lifted=%v", port.answer, tt.lifted)
+				}
+			})
+		}
+	}
+}
+
+// Once the later sanction is lifted from its own card nothing is left on the
+// member, although the older card is already decided.
+func TestUndoOfLaterSanctionLiftsAfterOlderCard(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	older := actedIncident(t, db, -100123, 55, 7, domain.ActionDeleteMute, nil)
+	later := actedIncident(t, db, -100123, 56, 7, domain.ActionDeleteMute, nil)
+	f := fake.New()
+	h := NewHandler(f, db, map[int64]bool{7: true})
+	for _, id := range []int64{older, later} {
+		if slices.Contains(f.Calls(), "UnrestrictMember") {
+			t.Fatal("the older card lifted the later mute")
+		}
+		if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(ActFalsePositive, strconv.FormatInt(id, 10)), PresserID: 7}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Contains(f.Calls(), "UnrestrictMember") {
+		t.Fatal("the later card must lift the mute")
+	}
+}
+
+// The card named in the reply must be the one whose undo frees the member.
+func TestUndoNamesTheLastSanction(t *testing.T) {
+	db := newMigrated(t)
+	defer db.Close()
+	last, _, err := db.InsertPending(-100123, 54, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pressed := actedIncident(t, db, -100123, 55, 7, domain.ActionDeleteMute, nil)
+	actedIncident(t, db, -100123, 56, 7, domain.ActionDeleteMute, nil)
+	if err := errors.Join(db.SetIncidentState(last, domain.StateDone), db.MarkIncidentEnforced(last, domain.ActionDeleteMute),
+		db.Write(func(tx *sql.Tx) error {
+			_, err := tx.Exec("UPDATE enforced_tokens SET created_at=created_at+3600")
+			return err
+		})); err != nil {
+		t.Fatal(err)
+	}
+	port := &trustToastPort{Fake: fake.New()}
+	h := NewHandler(port, db, map[int64]bool{7: true})
+	if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(ActLiftNoLearn, strconv.FormatInt(pressed, 10)), PresserID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("card #%d", last); !strings.HasSuffix(port.answer, want) {
+		t.Fatalf("toast %q, want it to name %s", port.answer, want)
+	}
+}
+
+// An Enforce that got no answer may not have landed, so it does not make the
+// old card the later one: its Lift must not lift a ban given in between.
+func TestUnansweredEnforceKeepsCardOrder(t *testing.T) {
+	for _, tries := range []int{1, 2} { // around the ban; with one, after it
+		t.Run(fmt.Sprintf("tries=%d", tries), func(t *testing.T) {
+			db := newMigrated(t)
+			defer db.Close()
+			at := func(query string, args ...any) {
+				t.Helper()
+				if err := db.Write(func(tx *sql.Tx) error { _, err := tx.Exec(query, args...); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, _, err := db.InsertPending(-100123, 55, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at("UPDATE incidents SET created_at=created_at-7200")
+			if tries == 2 {
+				if err := db.MarkSanctionUnknown(old, domain.ActionDeleteMute); err != nil {
+					t.Fatal(err)
+				}
+				at("UPDATE enforced_tokens SET created_at=created_at-5400")
+			}
+			ban := actedIncident(t, db, -100123, 56, 7, domain.ActionBan, nil)
+			at("UPDATE incidents SET created_at=created_at-3600 WHERE id=?", ban)
+			if err := db.MarkSanctionUnknown(old, domain.ActionDeleteMute); err != nil {
+				t.Fatal(err)
+			}
+			f := fake.New()
+			h := NewHandler(f, db, map[int64]bool{7: true})
+			if err := h.Handle(context.Background(), Callback{ID: "cb", Data: encode(ActLiftNoLearn, strconv.FormatInt(old, 10)), PresserID: 7}); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(f.Calls(), "UnbanMember") || slices.Contains(f.Calls(), "UnrestrictMember") {
+				t.Fatalf("lifted the later ban: %v", f.Calls())
+			}
+		})
 	}
 }

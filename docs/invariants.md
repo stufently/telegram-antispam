@@ -77,9 +77,16 @@ secrets) are in [`../OPERATIONS.md`](../OPERATIONS.md).
   ignores those terminal failures but protects pending/evidenced attempts and
   active override claims. Never infer sanction success from the audit alone.
 - An incident accepts exactly ONE decision (`store.RecordDecision`, a conditional
-  UPDATE). The buttons live in the admin chat forever, so a late press would
-  otherwise lift a newer, unrelated sanction on the same user — Telegram gives no
-  way to scope an unban to the incident that caused it. "Delete evidence" is
+  UPDATE). The buttons live in the admin chat forever, and Telegram gives no way
+  to scope an unban to the incident that caused it, so a late press could lift a
+  newer, unrelated sanction on the same user. The undo therefore asks
+  `store.LaterSanction` first and leaves the member restricted while a later
+  incident still holds: the decision, sample and training
+  stand, and the toast names the later card. A later card confirmed as spam blocks for
+  good, since a moderator decided so. The time of a sanction applied after the
+  incident was created is the `enforced_tokens` row (`stampSanction`), which
+  therefore outlives its tokens. A restriction set by
+  hand in Telegram is not recorded and not seen. "Delete evidence" is
   housekeeping, not a decision, and stays available afterwards.
 - Incidents persist the offending message's normalized TOKENS
   (`store.SaveIncidentTokens`), never its raw text. This is the documented

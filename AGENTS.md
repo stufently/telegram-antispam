@@ -72,7 +72,8 @@ Moderation and evidence:
   `sanction_unknown` (captcha-protected, retryable, never downgraded, undo
   treats it as sanctioned). Never infer sanction success from the audit alone.
 - One decision per incident (`store.RecordDecision`, conditional UPDATE).
-  "Delete evidence" is housekeeping and stays available.
+  "Delete evidence" is housekeeping and stays available. Undo never lifts a
+  later sanction (`store.LaterSanction`).
 - A decision claimed before a Telegram call is RELEASED on failure
   (`store.ReleaseDecision`); the audit sample is written only after success.
 - Every sanction has a matching undo on the admin buttons; channel senders

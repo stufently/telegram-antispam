@@ -254,7 +254,7 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 	// One decision per incident. The buttons stay in the admin chat forever,
 	// so without this claim a press on an old evidence message would issue a
 	// fresh unban today — possibly lifting a LATER, unrelated sanction on the
-	// same user, which Telegram gives us no way to distinguish. It also stops
+	// same user, applied by hand where LaterSanction cannot see it. It also stops
 	// an incident being marked both spam and false-positive.
 	if act != ActDeleteEvidence {
 		claimed, existing, err := h.db.RecordDecision(inc.ID, string(act))
@@ -373,7 +373,11 @@ func (h *Handler) dispatch(ctx context.Context, act Action, inc store.IncidentRo
 		forgot := h.forgetEnforcedSpam(inc)
 		h.dropTokens(inc.ID)
 		h.dropEnforcedTokens(inc.ID)
-		return joinReply("lifted (not learned)", lifted, forgot), nil
+		label := "lifted (not learned)"
+		if strings.HasPrefix(lifted, keptPrefix) {
+			label = "not learned"
+		}
+		return joinReply(label, lifted, forgot), nil
 
 	case ActEnforce:
 		if h.enforcer == nil {
@@ -491,7 +495,7 @@ func decisionLabel(decision string) string {
 	case ActConfirmSpam:
 		return "confirmed spam"
 	case ActLiftNoLearn:
-		return "lifted"
+		return "lift"
 	case ActEnforce:
 		return "enforced"
 	case store.ReviewRefreshClaim:
@@ -520,6 +524,15 @@ const decisionScope = "incident"
 func (h *Handler) undo(ctx context.Context, inc store.IncidentRow) (string, error) {
 	if !inc.Sanctioned() {
 		return "", nil
+	}
+	// The decision about this message still stands, but the member stays
+	// restricted for the later reason, and that one has its own way out.
+	later, err := h.db.LaterSanction(inc)
+	if err != nil {
+		return "", fmt.Errorf("look for a later sanction: %w", err)
+	}
+	if later != "" {
+		return keptPrefix + later, nil
 	}
 	// A channel that posted into the group was sanctioned with
 	// banChatSenderChat, so it is lifted with the matching call and keyed on
@@ -761,11 +774,16 @@ func (h *Handler) deleteEvidence(ctx context.Context, incidentID int64, card sto
 	return len(ids), nil
 }
 
+// keptPrefix starts the undo phrase when a later sanction was left in place.
+const keptPrefix = "NOT lifted, a later sanction stands: "
+
 // joinReply assembles the callback toast from the decision and any optional
 // side effects, keeping it short enough for Telegram's callback answer.
 func joinReply(decision, lifted string, effects ...string) string {
 	parts := []string{decision}
-	if lifted != "" {
+	if strings.HasPrefix(lifted, keptPrefix) {
+		parts = append(parts, lifted)
+	} else if lifted != "" {
 		parts = append(parts, lifted+" (deleted messages cannot be restored)")
 	}
 	for _, effect := range effects {
