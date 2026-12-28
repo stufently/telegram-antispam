@@ -10,6 +10,12 @@ Entries start life under **Unreleased** and are moved under a version heading wh
 
 ### Fixed
 
+- Captcha: when the answer to the joiner's mute is lost, the mute is lifted.
+  It has no end date and the joiner had no button to press. A change an admin
+  makes to the member now also cancels a lift that is being retried or is
+  waiting in the outgoing queue, also after the button was pressed. So does a
+  sanction the bot applies meanwhile, which a retried kick no longer lifts either.
+- `False positive` and `Lift` on an old card no longer lift a later captcha mute.
 - `False positive` and `Lift` on an old card no longer lift a sanction the bot
   applied to the same author later for another message. The reply names the card that still holds; lifting that one frees the
   author, unless it was confirmed as spam: then lift the restriction by hand.

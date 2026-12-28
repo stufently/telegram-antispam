@@ -604,7 +604,12 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 		// pressed one was.
 		apply      func(db *store.DB, id int64) error
 		applyAfter int
-		lifted     bool
+		// captchaAt mutes the member for a captcha, relative to the moment
+		// the pressed card's sanction was applied.
+		captchaAt   time.Duration
+		captchaMode string
+		captchaFail string // the captcha ran out with this action
+		lifted      bool
 	}{
 		{name: "later mute"},
 		{name: "later mute confirmed as spam", other: func(s *sanction) { s.decision = string(ActConfirmSpam) }},
@@ -624,6 +629,11 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 		{name: "older card taken over by /spam later", before: true, other: dryRun, applyAfter: 3600, apply: func(db *store.DB, id int64) error {
 			return db.FinishManualOverride(id, domain.Verdict{Action: domain.ActionDeleteMute}, true)
 		}},
+		{name: "later captcha mute", other: func(s *sanction) { s.user = 8 }, captchaAt: time.Hour, captchaMode: "button"},
+		{name: "earlier captcha mute", other: func(s *sanction) { s.user = 8 }, captchaAt: -time.Hour, captchaMode: "button", lifted: true},
+		{name: "later captcha kept the mute", other: func(s *sanction) { s.user = 8 }, captchaAt: time.Hour, captchaMode: "button", captchaFail: "keep_muted"},
+		{name: "later captcha kicked", other: func(s *sanction) { s.user = 8 }, captchaAt: time.Hour, captchaMode: "button", captchaFail: "kick", lifted: true},
+		{name: "later join request", other: func(s *sanction) { s.user = 8 }, captchaAt: time.Hour, captchaMode: "join_request", lifted: true},
 		{name: "earlier mute", before: true, lifted: true},
 		{name: "later mute already lifted", other: func(s *sanction) { s.decision = string(ActLiftNoLearn) }, lifted: true},
 		{name: "later mute was a false positive", other: func(s *sanction) { s.decision = string(ActFalsePositive) }, lifted: true},
@@ -665,6 +675,21 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 				if !tt.before {
 					insert(t, db, 56, base(tt.other))
 				}
+				if tt.captchaMode != "" {
+					at := now + int64(tt.captchaAt.Seconds())
+					row, _, err := db.BeginCaptcha(chat, user, at, at+600, tt.captchaMode)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tt.captchaFail != "" {
+						if _, _, err := db.FailCaptcha(chat, user, row.Attempt, []string{store.CaptchaNew}, tt.captchaFail); err != nil {
+							t.Fatal(err)
+						}
+						if _, _, err := db.TransitionCaptcha(chat, user, row.Attempt, []string{store.CaptchaFailing}, store.CaptchaFailed); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 				if err := db.Write(func(tx *sql.Tx) error {
 					_, err := tx.Exec("UPDATE incidents SET created_at=? WHERE id=?", now, id)
 					return err
@@ -686,6 +711,9 @@ func TestUndoKeepsLaterSanction(t *testing.T) {
 					t.Fatalf("lifted=%v, want %v (calls %v)", lifted, tt.lifted, port.Calls())
 				}
 				want := "NOT lifted, a later sanction stands: card #"
+				if tt.captchaMode != "" {
+					want = "NOT lifted, a later sanction stands: captcha"
+				}
 				if kept := strings.Contains(port.answer, want); kept == tt.lifted {
 					t.Fatalf("toast %q does not match lifted=%v", port.answer, tt.lifted)
 				}

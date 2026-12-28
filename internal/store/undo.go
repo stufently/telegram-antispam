@@ -132,8 +132,9 @@ func (db *DB) RecordDecision(incidentID int64, decision string) (claimed bool, e
 // LaterSanction describes the restriction the bot put on this incident's
 // author after its own one, or "" when there is none. Telegram keeps a single
 // restriction per member, so lifting the older sanction would lift the later
-// one with it. A sanction counts while it stands: until its own card lifts it, or
-// for good once a moderator confirmed it as spam.
+// one with it. A sanction counts while it stands: until its own card lifts it,
+// for good once a moderator confirmed it as spam, and for a captcha until the
+// captcha releases the member.
 func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
 	var (
 		id       int64
@@ -162,10 +163,25 @@ ORDER BY `+sanctionOrder("i.id")+` DESC, i.id DESC LIMIT 1`,
 		return "card #" + strconv.FormatInt(id, 10) + ", confirmed as spam (lift by hand)", nil
 	case err == nil:
 		return "card #" + strconv.FormatInt(id, 10), nil
-	case errors.Is(err, sql.ErrNoRows):
+	case !errors.Is(err, sql.ErrNoRows):
+		return "", err
+	case inc.SenderChatID != 0:
 		return "", nil
 	}
-	return "", err
+	var one int
+	err = db.Read().QueryRow(`
+SELECT 1 FROM captcha_challenges
+WHERE chat_id=? AND user_id=? AND mode!='join_request'
+  AND (state IN (?,?) OR (state IN (?,?) AND fail_action='keep_muted'))
+  AND created_at*2 > `+sanctionOrder("?"),
+		inc.ChatID, inc.UserID, CaptchaNew, CaptchaChallenged, CaptchaFailing, CaptchaFailed, inc.ID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "captcha", nil
 }
 
 // sanctionOrder is the SQL for when incident id was sanctioned, in half-seconds:

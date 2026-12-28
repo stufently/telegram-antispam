@@ -67,3 +67,33 @@ func TestSanctionSinceRespectsIncidentProgress(t *testing.T) {
 		})
 	}
 }
+
+// Enforce on an old card mutes the member now, whatever the card's age.
+func TestSanctionSinceCountsOldCardEnforcedNow(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := db.InsertPending(-100, 1, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setIncidentTime(db, 7, 1000); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{false, true} {
+		if got, err := db.SanctionSince(-100, 7, 2000); err != nil || got != want {
+			t.Fatalf("SanctionSince=%v err=%v, want %v", got, err, want)
+		}
+		if err := db.SetIncidentState(id, domain.StateDone); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.MarkIncidentEnforced(id, domain.ActionDeleteMute); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
