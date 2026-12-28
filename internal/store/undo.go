@@ -129,6 +129,68 @@ func (db *DB) RecordDecision(incidentID int64, decision string) (claimed bool, e
 	return claimed, existing, err
 }
 
+// LaterSanction describes the restriction the bot put on this incident's
+// author after its own one, or "" when there is none. Telegram keeps a single
+// restriction per member, so lifting the older sanction would lift the later
+// one with it. A sanction counts while it stands: until its own card lifts it, or
+// for good once a moderator confirmed it as spam.
+func (db *DB) LaterSanction(inc IncidentRow) (string, error) {
+	var (
+		id       int64
+		decision string
+	)
+	own := sanctionOrder("?4")
+	if inc.State == domain.StateSanctionUnknown {
+		// The try that got no answer may not have landed, and then lifting it
+		// would lift what came after the incident instead.
+		own = "(SELECT created_at*2 FROM incidents WHERE id=?4)"
+	}
+	err := db.Read().QueryRow(`
+SELECT i.id, i.decision FROM incidents i JOIN audit a ON a.incident_id=i.id
+WHERE i.chat_id=?1 AND i.sender_chat_id=?2 AND (?2!=0 OR i.user_id=?3)
+  AND (`+sanctionOrder("i.id")+`, i.id) > (`+own+`, ?4)
+  AND i.decision NOT IN ('fp','lift')
+  AND a.action IN (?5,?6,?7)
+  AND (i.state=?8 OR (i.dry_run=0 AND i.state IN (?9,?10,?11)))
+ORDER BY `+sanctionOrder("i.id")+` DESC, i.id DESC LIMIT 1`,
+		inc.ChatID, inc.SenderChatID, inc.UserID, inc.ID,
+		string(domain.ActionBan), string(domain.ActionMute), string(domain.ActionDeleteMute),
+		string(domain.StateSanctionUnknown),
+		string(domain.StateActed), string(domain.StateCleaned), string(domain.StateDone)).Scan(&id, &decision)
+	switch {
+	case err == nil && decision == "confirm":
+		return "card #" + strconv.FormatInt(id, 10) + ", confirmed as spam (lift by hand)", nil
+	case err == nil:
+		return "card #" + strconv.FormatInt(id, 10), nil
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	}
+	return "", err
+}
+
+// sanctionOrder is the SQL for when incident id was sanctioned, in half-seconds:
+// its creation, unless stampSanction recorded a later time. Within one second a
+// stamped sanction is the later one, because its incident already existed.
+func sanctionOrder(id string) string {
+	return "(SELECT COALESCE((SELECT created_at*2+1 FROM enforced_tokens WHERE incident_id=x.id), x.created_at*2) FROM incidents x WHERE x.id=" + id + ")"
+}
+
+// stampSanction records that a sanction was applied to an incident now, which
+// may be long after the incident was created. The time lives in the Enforce
+// snapshot row; empty tokens there read as "no snapshot".
+func stampSanction(tx *sql.Tx, id int64) error {
+	_, err := tx.Exec(`INSERT INTO enforced_tokens(incident_id, tokens) VALUES(?, '')
+ON CONFLICT(incident_id) DO UPDATE SET created_at=excluded.created_at`, id)
+	return err
+}
+
+// stampUnknownSanction is stampSanction for a try that got no answer. It never
+// moves a time already recorded: a repeat proves nothing new.
+func stampUnknownSanction(tx *sql.Tx, id int64) error {
+	_, err := tx.Exec("INSERT OR IGNORE INTO enforced_tokens(incident_id, tokens) VALUES(?, '')", id)
+	return err
+}
+
 // parseMessageIDs reads the stored comma-separated id list, falling back to
 // the single keyed id. The fallback is what every row written before the
 // column existed looks like, and what an ordinary one-message incident
@@ -178,6 +240,9 @@ func (db *DB) SaveIncidentMessageIDs(id int64, ids []int) error {
 func (db *DB) MarkIncidentEnforced(id int64, action domain.Action) error {
 	return db.Write(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("UPDATE incidents SET dry_run=0 WHERE id=?", id); err != nil {
+			return err
+		}
+		if err := stampSanction(tx, id); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE audit SET action=? WHERE incident_id=?", string(action), id)
@@ -378,10 +443,10 @@ func (db *DB) GetEnforcedTokens(incidentID int64) ([]string, bool, error) {
 }
 
 // DeleteEnforcedTokens drops the Enforce snapshot once a final decision has
-// used it.
+// used it. The row stays without tokens: it holds the time of the sanction.
 func (db *DB) DeleteEnforcedTokens(incidentID int64) error {
 	return db.Write(func(tx *sql.Tx) error {
-		_, err := tx.Exec("DELETE FROM enforced_tokens WHERE incident_id=?", incidentID)
+		_, err := tx.Exec("UPDATE enforced_tokens SET tokens='' WHERE incident_id=?", incidentID)
 		return err
 	})
 }
