@@ -253,6 +253,23 @@ func markRefused(err error) error {
 	return err
 }
 
+type guardKey struct{}
+
+// WithGuard makes a call through the returned context ask guard right before
+// every attempt to send it. The outgoing queue and 429 waits can hold a call
+// for long; an error from guard ends it unsent and is returned to the caller.
+func WithGuard(ctx context.Context, guard func() error) context.Context {
+	return context.WithValue(ctx, guardKey{}, guard)
+}
+
+// CheckGuard runs the guard set by WithGuard, if any.
+func CheckGuard(ctx context.Context) error {
+	if guard, ok := ctx.Value(guardKey{}).(func() error); ok {
+		return guard()
+	}
+	return nil
+}
+
 // submitSync submits a job for chat at prio and blocks until it produces a
 // terminal (non-retry) result. do is invoked once per attempt; if it returns
 // a queue.RetryAfter error, the dispatcher sleeps and re-runs do without
@@ -265,6 +282,10 @@ func submitSync[T any](ctx context.Context, disp *queue.Dispatcher, chat int64, 
 	}
 	ch := make(chan res, 1)
 	disp.Submit(chat, queue.Job{Priority: prio, Run: func(dispatchCtx context.Context) error {
+		if err := CheckGuard(ctx); err != nil {
+			ch <- res{err: err}
+			return nil
+		}
 		// A queued request has two owners: the dispatcher lifecycle and the
 		// caller waiting for its result. Cancel the actual HTTP attempt when
 		// either ends; otherwise a caller can return while stale work continues

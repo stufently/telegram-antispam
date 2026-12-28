@@ -2,13 +2,16 @@ package watch
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stufently/telegram-antispam/internal/config"
 	"github.com/stufently/telegram-antispam/internal/domain"
 	"github.com/stufently/telegram-antispam/internal/store"
+	"github.com/stufently/telegram-antispam/internal/telegram"
 )
 
 // captchaSpy counts the store calls a press is not allowed to make, and can
@@ -240,16 +243,259 @@ func TestCaptchaCallbackMalformedAttempt(t *testing.T) {
 
 func TestCaptchaRestrictErrorCancels(t *testing.T) {
 	e := newCap(t)
-	e.port.RestrictErr = errors.New("denied")
+	e.port.RestrictErr = telegram.Refused(errors.New("denied"))
 	if out := e.join(7, "Ada"); out != CaptchaChallenged {
 		t.Fatal(out)
 	}
-	if e.row(7).State != store.CaptchaCancelled || called(e.calls(), "SendCaptchaEphemeral") || called(e.calls(), "SendCaptchaMessage") || !e.saw(string(CaptchaError)) {
+	if e.row(7).State != store.CaptchaCancelled || called(e.calls(), "UnrestrictMember") || called(e.calls(), "SendCaptchaEphemeral") || called(e.calls(), "SendCaptchaMessage") || !e.saw(string(CaptchaError)) {
 		t.Fatal(e.row(7).State, e.calls(), e.countList())
 	}
 	e.port.RestrictErr = nil
 	if out := e.join(7, "Ada"); out != CaptchaChallenged || e.row(7).Attempt != 2 || e.row(7).State != store.CaptchaChallenged {
 		t.Fatal(out, e.row(7))
+	}
+}
+
+// A lost answer may hide a mute with no end date, so it has to be lifted: the
+// joiner never got a button to do it.
+func TestCaptchaRestrictWithoutAnswerIsLifted(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		releaseOK bool // the first attempt to lift the mute succeeds
+		admin     bool // an admin restricts the joiner before the retry
+		lifted    bool
+	}{
+		{"at once", true, false, true},
+		{"from the sweep", false, false, true},
+		{"not over an admin's restriction", false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newCap(t)
+			e.port.RestrictErr = errors.New("connection lost")
+			gate := &unrestrictGate{Port: e.port}
+			if !tt.releaseOK {
+				gate.err = errors.New("connection lost")
+			}
+			e.c.Port = gate
+			e.join(7, "Ada")
+			if got := called(e.calls(), "UnrestrictMember"); got != tt.releaseOK {
+				t.Fatalf("lifted before the sweep=%v, want %v", got, tt.releaseOK)
+			}
+			if tt.admin {
+				out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+				if err != nil || out != CaptchaCancelledByAdmin {
+					t.Fatal(out, err)
+				}
+			}
+			gate.err = nil
+			e.clock = e.clock.Add(time.Hour)
+			e.due()
+			if got := called(e.calls(), "UnrestrictMember"); got != tt.lifted || e.row(7).State != store.CaptchaCancelled {
+				t.Fatalf("lifted=%v want %v, state=%s", got, tt.lifted, e.row(7).State)
+			}
+		})
+	}
+}
+
+type banFails struct{ telegram.Port }
+
+func (banFails) BanMember(context.Context, int64, int64) error { return errors.New("connection lost") }
+
+// Only a pending release gives way to an admin's change. A kick that is still
+// being retried must go on, or whoever failed the captcha stays in the chat.
+func TestCaptchaAdminChangeKeepsPendingKick(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	e.c.Port = banFails{e.port}
+	e.clock = e.clock.Add(time.Hour)
+	e.due()
+	if row := e.row(7); row.State != store.CaptchaFailing || row.FailAction != "kick" {
+		t.Fatalf("setup: row=%+v", row)
+	}
+	out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+	if err != nil || out != CaptchaSkip || e.row(7).State != store.CaptchaFailing {
+		t.Fatal(out, err, e.row(7).State)
+	}
+}
+
+// waitingPort holds the lift the way the outgoing queue or a 429 does.
+type waitingPort struct {
+	telegram.Port
+	started, resume chan struct{}
+}
+
+func newWaitingPort(p telegram.Port) waitingPort {
+	return waitingPort{Port: p, started: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (p waitingPort) UnrestrictMember(ctx context.Context, chat, user int64) error {
+	close(p.started)
+	<-p.resume
+	if err := telegram.CheckGuard(ctx); err != nil {
+		return err
+	}
+	return p.Port.UnrestrictMember(ctx, chat, user)
+}
+
+// movingStore moves the row on between an admin change's read and its write.
+type movingStore struct {
+	*store.DB
+	move func()
+}
+
+func (s *movingStore) TransitionCaptcha(chatID, userID, attempt int64, from []string, to string) (store.CaptchaRow, bool, error) {
+	if move := s.move; move != nil {
+		s.move = nil
+		move()
+	}
+	return s.DB.TransitionCaptcha(chatID, userID, attempt, from, to)
+}
+
+func TestCaptchaAdminChangeSurvivesConcurrentMove(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	e.c.Store = &movingStore{DB: e.db, move: func() {
+		if _, ok, err := e.db.FailCaptcha(capChat, 7, 1, []string{store.CaptchaChallenged}, "unrestrict"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}}
+	out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+	if err != nil || out != CaptchaCancelledByAdmin || e.row(7).State != store.CaptchaCancelled {
+		t.Fatal(out, err, e.row(7).State)
+	}
+}
+
+// What happens to the member while a lift waits to be sent decides whether it
+// is sent at all.
+func TestCaptchaWaitingLiftIsRechecked(t *testing.T) {
+	adminChange := func(t *testing.T, e *capEnv) {
+		out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50})
+		if err != nil || out != CaptchaCancelledByAdmin {
+			t.Fatal(out, err)
+		}
+	}
+	ban := func(_ *testing.T, e *capEnv) { e.sanction(7, domain.ActionBan) }
+	for _, tt := range []struct {
+		name, state, action string
+		meanwhile           func(*testing.T, *capEnv)
+		lifted              bool
+		want                string // after the next sweep
+	}{
+		{"release", store.CaptchaFailing, "unrestrict", nil, true, store.CaptchaCancelled},
+		{"release, admin change", store.CaptchaFailing, "unrestrict", adminChange, false, store.CaptchaCancelled},
+		{"release, ban", store.CaptchaFailing, "unrestrict", ban, false, store.CaptchaCancelled},
+		{"passed", store.CaptchaPassing, "", nil, true, store.CaptchaPassed},
+		{"passed, admin change", store.CaptchaPassing, "", adminChange, false, store.CaptchaCancelled},
+		{"passed, ban", store.CaptchaPassing, "", ban, false, store.CaptchaCancelled},
+		{"passed, another call was first", store.CaptchaPassing, "", func(t *testing.T, e *capEnv) {
+			if _, ok, err := e.db.TransitionCaptcha(capChat, 7, 1, []string{store.CaptchaPassing}, store.CaptchaPassed); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+		}, false, store.CaptchaPassed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newCap(t)
+			e.seedDue("button", tt.state, tt.action, 0)
+			port := newWaitingPort(e.port)
+			e.c.Port = port
+			swept := make(chan error, 1)
+			go func() { _, err := e.c.Sweep(context.Background()); swept <- err }()
+			<-port.started
+			if tt.meanwhile != nil {
+				tt.meanwhile(t, e)
+			}
+			close(port.resume)
+			if err := <-swept; err != nil {
+				t.Fatal(err)
+			}
+			e.c.Port = e.port
+			e.due()
+			if row := e.row(7); called(e.calls(), "UnrestrictMember") != tt.lifted || row.State != tt.want || row.Tries != 0 {
+				t.Fatalf("calls %v, row %+v", e.calls(), row)
+			}
+		})
+	}
+}
+
+// An old card's Enforce may still be refused, so the captcha only waits for it.
+func TestCaptchaLiftWaitsForRunningEnforce(t *testing.T) {
+	for _, landed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("landed=%v", landed), func(t *testing.T) {
+			e := newCap(t)
+			id, _, err := e.db.InsertPending(capChat, 3, 7, 0, true, domain.Verdict{Action: domain.ActionQuarantine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.db.Write(func(tx *sql.Tx) error {
+				_, err := tx.Exec("UPDATE incidents SET created_at=1")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := e.db.RecordDecision(id, store.ManualOverrideClaim); err != nil {
+				t.Fatal(err)
+			}
+			e.seedDue("button", store.CaptchaPassing, "", 0)
+			for range captchaGiveUpTries + 1 {
+				e.due()
+			}
+			if row := e.row(7); row.State != store.CaptchaPassing || called(e.calls(), "UnrestrictMember") {
+				t.Fatalf("did not wait: %+v %v", row, e.calls())
+			}
+			if err := e.db.FinishManualOverride(id, domain.Verdict{Action: domain.ActionDeleteMute}, landed); err != nil {
+				t.Fatal(err)
+			}
+			e.clock = e.clock.Add(time.Hour)
+			e.sweep()
+			if called(e.calls(), "UnrestrictMember") == landed {
+				t.Fatalf("landed=%v, calls %v, row %+v", landed, e.calls(), e.row(7))
+			}
+		})
+	}
+}
+
+// kick is a ban and an unban, and a retry of it must not lift a moderator's ban.
+func TestCaptchaKickRetryKeepsLaterBan(t *testing.T) {
+	e := newCap(t)
+	e.seedDue("button", store.CaptchaFailing, "kick", 1)
+	e.sanction(7, domain.ActionBan)
+	e.sweep()
+	if row := e.row(7); row.State != store.CaptchaCancelled || called(e.calls(), "UnbanMember") {
+		t.Fatalf("calls %v, row %+v", e.calls(), row)
+	}
+}
+
+func TestCaptchaPressSanctionedWhileWaiting(t *testing.T) {
+	e := newCap(t)
+	e.join(7, "Ada")
+	port := newWaitingPort(e.port)
+	e.c.Port = port
+	pressed := make(chan CaptchaOutcome, 1)
+	go func() { pressed <- e.press(7, 1, 7) }()
+	<-port.started
+	e.sanction(7, domain.ActionBan)
+	close(port.resume)
+	if out := <-pressed; out != CaptchaCancelledSanction || e.row(7).State != store.CaptchaCancelled || called(e.calls(), "UnrestrictMember") {
+		t.Fatal(out, e.row(7).State, e.calls())
+	}
+}
+
+// The sweep reads its rows in one batch, so a row may be cancelled by an admin
+// before its turn comes.
+func TestCaptchaReleaseSkipsRowCancelledMeanwhile(t *testing.T) {
+	e := newCap(t)
+	e.port.RestrictErr = errors.New("connection lost")
+	gate := &unrestrictGate{Port: e.port, err: errors.New("connection lost")}
+	e.c.Port = gate
+	e.join(7, "Ada")
+	stale := e.row(7)
+	if out, err := e.c.OnMemberChange(context.Background(), telegram.MemberChange{ChatID: capChat, UserID: 7, ActorID: 50}); err != nil || out != CaptchaCancelledByAdmin {
+		t.Fatal(out, err)
+	}
+	gate.err = nil
+	e.c.fail(context.Background(), stale)
+	if called(e.calls(), "UnrestrictMember") {
+		t.Fatal("lifted the admin's restriction")
 	}
 }
 
