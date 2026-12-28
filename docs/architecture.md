@@ -346,7 +346,7 @@ full list instead of copying it. LOLS publishes the full list about once a day,
 so a full refresh is a conditional request: an unchanged list keeps the snapshot
 with its deltas, a new one supersedes only the deltas published before its
 `Last-Modified` (all of them without that header); the same list sent again supersedes none. A delta's time is its own
-`Last-Modified`, or the download without one. A failed or empty full refresh
+`Last-Modified`; one without it lasts until the next successful full refresh. A failed or empty full refresh
 keeps the last-good snapshot and is retried after 15 minutes; delta failures leave
 it unchanged. CAS requires a Combot API key (`blocklist.cas_api_key` or env
 `CAS_API_KEY`, sent as `Authorization: Bearer`); without one the CAS checker

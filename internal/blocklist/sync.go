@@ -26,6 +26,8 @@ func (b *Blocklist) RefreshFull(ctx context.Context) error {
 
 	ids, ver, err := b.fetch(ctx, b.cfg.LolsFullURL, b.full)
 	if errors.Is(err, errNotModified) {
+		// Drops undated deltas, see RefreshDelta.
+		b.Swap((&Set{base: b.current().base}).withExtra(slices.Collect(maps.Keys(b.deltas))))
 		return nil
 	}
 	if err != nil {
@@ -68,18 +70,19 @@ func (b *Blocklist) RefreshDelta(ctx context.Context) error {
 	// The CDN serves a delta for hours, so its age is its publication, not the
 	// download. A delta no newer than the full list has nothing to add: that
 	// list has its ids, except those cleared since.
-	at, err := http.ParseTime(ver.lastModified)
-	if err != nil {
-		at = time.Now()
-	} else if !at.After(b.fullAt) {
-		return nil
-	}
-	if b.deltas == nil {
-		b.deltas = map[int64]time.Time{}
-	}
-	for _, id := range ids {
-		if at.After(b.deltas[id]) {
-			b.deltas[id] = at
+	// Without a date it may be stale, so it is not recorded and lasts only
+	// until the next successful full refresh.
+	if at, err := http.ParseTime(ver.lastModified); err == nil {
+		if !at.After(b.fullAt) {
+			return nil
+		}
+		if b.deltas == nil {
+			b.deltas = map[int64]time.Time{}
+		}
+		for _, id := range ids {
+			if at.After(b.deltas[id]) {
+				b.deltas[id] = at
+			}
 		}
 	}
 	b.Swap(b.current().withExtra(ids))

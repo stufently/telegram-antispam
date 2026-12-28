@@ -290,6 +290,7 @@ func TestRefreshFullKeepsDeltasTheListDoesNotCover(t *testing.T) {
 	full, ver, delta, downloads := "1\n2\n", version{etag: `"a"`, lastModified: hours(-1)}, "10\n", 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/delta" {
+			w.Header().Set("Last-Modified", hours(0))
 			_, _ = w.Write([]byte(delta))
 			return
 		}
@@ -392,7 +393,7 @@ func TestDeltaIDsKeepTheirLastReport(t *testing.T) {
 			if url == "lols" {
 				return []int64{1}, version{lastModified: published.UTC().Format(http.TimeFormat)}, nil
 			}
-			return []int64{10}, version{}, nil
+			return []int64{10}, version{lastModified: time.Now().UTC().Format(http.TimeFormat)}, nil
 		}
 		for i := range 3 {
 			if err := b.RefreshDelta(ctx); err != nil {
@@ -497,6 +498,50 @@ func TestSameFullListKeepsDeltas(t *testing.T) {
 				if !b.Listed(id) {
 					t.Errorf("lost id %d", id)
 				}
+			}
+		})
+	}
+}
+
+// Nothing tells how old a delta without a date is, so it must not outlive a
+// full refresh: that list may have cleared its ids already.
+func TestUndatedDeltaLastsUntilTheNextFullRefresh(t *testing.T) {
+	list := func(ids ...int64) func() ([]int64, version, error) {
+		return func() ([]int64, version, error) {
+			return ids, version{etag: "b", lastModified: "Sun, 28 Dec 2025 10:00:00 GMT"}, nil
+		}
+	}
+	for name, next := range map[string]func() ([]int64, version, error){
+		"new list":     list(1, 2),
+		"same list":    list(1),
+		"not modified": func() ([]int64, version, error) { return nil, version{}, errNotModified },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := New()
+			b.cfg = Config{LolsFullURL: "lols", LolsDeltaURL: "delta"}
+			full := func() ([]int64, version, error) {
+				return []int64{1}, version{etag: "a", lastModified: "Sun, 28 Dec 2025 09:00:00 GMT"}, nil
+			}
+			b.fetch = func(_ context.Context, url string, _ version) ([]int64, version, error) {
+				if url == "lols" {
+					return full()
+				}
+				return []int64{10}, version{}, nil
+			}
+			for _, step := range []func(context.Context) error{b.RefreshFull, b.RefreshDelta} {
+				if err := step(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !b.Listed(10) {
+				t.Fatal("the delta was not applied")
+			}
+			full = next
+			if err := b.RefreshFull(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if b.Listed(10) || !b.Listed(1) {
+				t.Fatalf("after the refresh: delta id listed=%v, list id listed=%v", b.Listed(10), b.Listed(1))
 			}
 		})
 	}
