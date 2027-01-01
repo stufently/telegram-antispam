@@ -35,7 +35,7 @@ jobs:
           # to a release built with that Go or newer.
           go-version-file: go.mod
           cache: true
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
   image:
